@@ -30,14 +30,14 @@ export function isValidGroupPriceCurrency(
 }
 
 const badgeNumber = new Intl.NumberFormat('en', {
-  maximumFractionDigits: 2,
+  maximumFractionDigits: 3,
   useGrouping: false,
 })
 
 function formatBadgeValue(ratio: number): string {
   const value = badgeNumber.format(ratio)
   // A positive discount must not look like a free channel after rounding.
-  return ratio > 0 && value === '0' ? '<0.01' : value
+  return ratio > 0 && value === '0' ? '<0.001' : value
 }
 
 export function formatGroupRatio(
@@ -56,7 +56,7 @@ export function formatUsdGroupRatioBadge(
 
 /**
  * 按分组价格货币模式解析倍率徽章的展示值。
- * CNY/未配置 → 原始倍率；USD → ÷ 固定汇率折算（两位小数）。
+ * CNY/未配置 → 原始倍率；USD → ÷ 固定汇率折算（最多三位小数，不补零）。
  * 返回 null 表示该倍率不需要展示（缺省 1x 或值为空）。
  */
 export function resolveGroupRatioBadgeValue(
