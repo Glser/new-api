@@ -59,6 +59,8 @@ import { cn } from '@/lib/utils'
 import { LOG_TYPE_ALL_VALUE } from '../../constants'
 import type { UsageLog } from '../../data/schema'
 import {
+  formatCacheRate,
+  getCacheWriteTokens,
   formatModelName,
   parseLogOther,
   getReasoningEffortVariant,
@@ -74,38 +76,13 @@ import {
   isTimingLogType,
   getLogTypeConfig,
 } from '../../lib/utils'
-import type { LogOtherData } from '../../types'
+import { getLogDiscountBadge } from '../../lib/group-discount'
 import { DetailsDialog } from '../dialogs/details-dialog'
 import { LogCostDisplay } from '../log-cost-display'
 import { LogTokenCell } from '../log-token-cell'
 import { ModelBadge } from '../model-badge'
 import { TimingMetricsCell, StreamTpsCell } from '../timing-metrics-cell'
 import { useUsageLogsContext } from '../usage-logs-provider'
-
-function formatRatioCompact(ratio: number | undefined): string {
-  if (ratio == null || !Number.isFinite(ratio)) return '-'
-  return ratio % 1 === 0
-    ? String(ratio)
-    : ratio.toFixed(4).replace(/\.?0+$/, '')
-}
-
-function getGroupRatio(other: LogOtherData | null): number | null {
-  const userGroupRatio = other?.user_group_ratio
-  if (
-    userGroupRatio != null &&
-    userGroupRatio !== -1 &&
-    Number.isFinite(userGroupRatio)
-  ) {
-    return userGroupRatio
-  }
-
-  const groupRatio = other?.group_ratio
-  if (groupRatio != null && groupRatio !== 1 && Number.isFinite(groupRatio)) {
-    return groupRatio
-  }
-
-  return null
-}
 
 function renderTokenUsageStat({
   icon: Icon,
@@ -428,7 +405,7 @@ export function useCommonLogsColumns(
         const displayName = sensitiveVisible ? tokenName : '••••'
         let group = log.group
         if (!group) group = other?.group || ''
-        const groupRatio = getGroupRatio(other)
+        const discountBadge = getLogDiscountBadge(other, group, groups)
 
         return (
           <div
@@ -464,7 +441,7 @@ export function useCommonLogsColumns(
                 )}
               </Tooltip>
             </TooltipProvider>
-            {(group || groupRatio != null) && (
+            {(group || discountBadge != null) && (
               <span
                 className={cn(
                   'block max-w-full truncate text-xs leading-none',
@@ -480,13 +457,13 @@ export function useCommonLogsColumns(
                     className='inline max-w-full align-baseline text-xs leading-none whitespace-nowrap [&>span]:leading-none [&>span]:whitespace-nowrap'
                   />
                 ) : null}
-                {group && groupRatio != null && !activityStyle ? ' ' : null}
+                {group && discountBadge != null && !activityStyle ? ' ' : null}
                 {group && activityStyle ? (
                   <span className='text-muted-foreground max-w-36 truncate align-baseline'>
                     {sensitiveVisible ? group : '••••'}
                   </span>
                 ) : null}
-                {groupRatio != null ? (
+                {discountBadge != null ? (
                   <span
                     className={cn(
                       'text-muted-foreground/60 relative top-px align-baseline tabular-nums',
@@ -494,7 +471,7 @@ export function useCommonLogsColumns(
                         'bg-lime-400 rounded px-1 py-px font-semibold text-black'
                     )}
                   >
-                    {formatRatioCompact(groupRatio)}x
+                    {discountBadge}
                   </span>
                 ) : null}
               </span>
@@ -583,12 +560,7 @@ export function useCommonLogsColumns(
           const promptTokens = log.prompt_tokens || 0
           const completionTokens = log.completion_tokens || 0
           const cacheReadTokens = other?.cache_tokens || 0
-          const cacheWrite5m = other?.cache_creation_tokens_5m || 0
-          const cacheWrite1h = other?.cache_creation_tokens_1h || 0
-          const hasSplitCache = cacheWrite5m > 0 || cacheWrite1h > 0
-          const cacheWriteTokens = hasSplitCache
-            ? cacheWrite5m + cacheWrite1h
-            : other?.cache_creation_tokens || 0
+          const cacheWriteTokens = getCacheWriteTokens(other)
 
           if (
             promptTokens === 0 &&
@@ -652,6 +624,10 @@ export function useCommonLogsColumns(
                       {t('Cache Read')}: {formatTokens(cacheReadTokens)}，{' '}
                       {t('Cache Write')}: {formatTokens(cacheWriteTokens)}
                     </div>
+                    <div>
+                      {t('Cache hit rate')}:{' '}
+                      {formatCacheRate(promptTokens, cacheReadTokens, cacheWriteTokens)}
+                    </div>
                   </div>
                 </PopoverContent>
               </Popover>
@@ -695,21 +671,10 @@ export function useCommonLogsColumns(
             return <LogCostDisplay quota={quota} other={other} />
           }
 
-          const officialPrices = getOfficialUsdParts(other)
-          const hitPriceRatio = getHitPriceRatio(other)
-          const promptTokens = log.prompt_tokens ?? 0
-          const completionTokens = log.completion_tokens ?? 0
-          const cacheReadTokens = other?.cache_tokens || 0
-          const cacheWrite5m = other?.cache_creation_tokens_5m || 0
-          const cacheWrite1h = other?.cache_creation_tokens_1h || 0
-          const cacheWriteTokens =
-            cacheWrite5m > 0 || cacheWrite1h > 0
-              ? cacheWrite5m + cacheWrite1h
-              : other?.cache_creation_tokens || 0
           const costClassName =
             'text-[12px]! font-medium tabular-nums @min-[48rem]/activity:text-[14px]! @min-[80rem]/activity:text-[15px]!'
 
-          if (!officialPrices) {
+          if (!other) {
             return (
               <span className={costClassName}>{formatLogQuota(quota)}</span>
             )
@@ -732,16 +697,10 @@ export function useCommonLogsColumns(
               </PopoverTrigger>
               <PopoverContent align='center' className='w-auto max-w-sm p-3'>
                 <CostFormula
-                  parts={officialPrices.parts}
-                  perCall={officialPrices.perCall}
-                  ratio={hitPriceRatio}
-                  quota={quota}
-                  tokens={{
-                    input: promptTokens,
-                    output: completionTokens,
-                    cacheRead: cacheReadTokens,
-                    cacheWrite: cacheWriteTokens,
-                  }}
+                  other={other}
+                  input={log.prompt_tokens ?? 0}
+                  output={log.completion_tokens ?? 0}
+                  quota={log.quota}
                 />
               </PopoverContent>
             </Popover>

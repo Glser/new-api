@@ -394,9 +394,14 @@ func RequestWaffoPancakePay(c *gin.Context) {
 		return
 	}
 
+	returnURL := strings.TrimSpace(setting.WaffoPancakeReturnURL)
+	if returnURL == "" {
+		returnURL = paymentReturnPath("/wallet")
+	}
 	expiresInSeconds := 45 * 60
 	session, err := service.CreateWaffoPancakeCheckoutSession(c.Request.Context(), &service.WaffoPancakeCreateSessionParams{
 		ProductID:     setting.WaffoPancakeProductID,
+		SuccessURL:    returnURL,
 		BuyerIdentity: getWaffoPancakeBuyerIdentity(user),
 		PriceSnapshot: &service.WaffoPancakePriceSnapshot{
 			Amount:      formatWaffoPancakeAmount(payMoney),

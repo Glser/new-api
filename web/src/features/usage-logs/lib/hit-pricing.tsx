@@ -19,12 +19,16 @@ For commercial licensing, please contact support@quantumnous.com
 /* eslint-disable react-refresh/only-export-components -- hit-price helpers ship with the UI */
 import { useTranslation } from 'react-i18next'
 
-import { formatBillingCurrencyFromUSD } from '@/lib/currency'
+import {
+  formatBillingCurrencyFromUSD,
+  getCurrencyDisplay,
+} from '@/lib/currency'
 import { formatLogQuota } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 import type { LogOtherData } from '../types'
 import { getTieredBillingSummary } from './format'
+import { getSettledCharges } from './settled-cost'
 import { isPerCallBilling } from './utils'
 
 const PRICE_FORMAT_OPTS = {
@@ -197,45 +201,52 @@ export function getOfficialUsdParts(other: LogOtherData | null): {
 }
 
 export function CostFormula(props: {
-  parts: HitPricePart[]
-  perCall: boolean
-  ratio: number | null
+  other: LogOtherData | null
+  input: number
+  output: number
   quota: number
-  tokens: Record<HitPriceKind, number>
 }) {
   const { t } = useTranslation()
-  const ratio = props.ratio
-  if (ratio == null) {
-    return <span className='text-muted-foreground'>-</span>
-  }
-
-  if (props.perCall) {
-    const price = props.parts[0]?.price
-    if (price == null) return <span className='text-muted-foreground'>-</span>
-    const expr = formatUsdAmount(price * ratio)
+  const { quotaPerUnit } = getCurrencyDisplay().config
+  const charges =
+    props.other &&
+    getSettledCharges(props.other, props.input, props.output, quotaPerUnit)
+  const total = charges?.reduce(
+    (sum, item) =>
+      sum + (item.count * item.usdPrice) / (item.perMillion ? 1_000_000 : 1),
+    0
+  )
+  // Only show a breakdown that reconciles to the actual integer quota on this log.
+  if (
+    !charges ||
+    total == null ||
+    Math.round(total * quotaPerUnit) !== props.quota
+  ) {
     return (
-      <span className='block text-xs leading-snug tabular-nums'>
-        {expr} = {formatLogQuota(props.quota)}
+      <span className='text-xs tabular-nums'>
+        {t('Cost')}: {formatLogQuota(props.quota)}
       </span>
     )
   }
-
-  const terms = props.parts.flatMap((part) => {
-    const count = props.tokens[part.kind] ?? 0
-    if (count <= 0) return []
-    return [
-      `${t(HIT_PRICE_LABELS[part.kind])} ${count.toLocaleString()}×${formatUsdAmount(part.price * ratio)}`,
-    ]
-  })
-  if (terms.length === 0) {
-    return <span className='text-muted-foreground'>-</span>
+  const tokenTerms: string[] = []
+  const callTerms: string[] = []
+  for (const item of charges) {
+    const quantity = item.subtract
+      ? `(${item.subtract.map((n) => n.toLocaleString()).join(' − ')})`
+      : item.count.toLocaleString()
+    const term = `${t(item.label)} ${quantity} × ${formatUsdAmount(item.usdPrice)}`
+    if (item.perMillion) tokenTerms.push(term)
+    else callTerms.push(term)
   }
-  const sum = terms.join(' + ')
-  const grouped = terms.length > 1 ? `(${sum})` : sum
-  const expr = `${grouped} ÷ 1M`
+  if (tokenTerms.length) {
+    callTerms.unshift(`(${tokenTerms.join(' + ')}) ÷ 1,000,000`)
+  }
+  const settled = props.quota / quotaPerUnit
+  const equality =
+    Math.abs(total - settled) <= Number.EPSILON * Math.max(1, total) ? '=' : '≈'
   return (
     <span className='block text-xs leading-snug break-words tabular-nums'>
-      {expr} = {formatLogQuota(props.quota)}
+      {callTerms.join(' + ')} {equality} {formatUsdAmount(settled)}
     </span>
   )
 }

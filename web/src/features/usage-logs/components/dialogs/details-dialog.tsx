@@ -49,6 +49,8 @@ import { cn } from '@/lib/utils'
 import { AuditDetailFields } from '../../audit/components/audit-detail-fields'
 import type { UsageLog } from '../../data/schema'
 import {
+  formatCacheRate,
+  getCacheWriteTokens,
   parseLogOther,
   getParamOverrideActionLabel,
   parseAuditLine,
@@ -62,7 +64,6 @@ import {
 import {
   CostFormula,
   getHitPriceRatio,
-  getOfficialUsdParts,
 } from '../../lib/hit-pricing'
 import { buildQuotaAuditOperation } from '../../lib/quota-audit-operation'
 import { getLogTypeConfig, isTimingLogType } from '../../lib/utils'
@@ -135,39 +136,15 @@ function quotaSaturationKindLabel(
   return t('Invalid (NaN)')
 }
 
-function getCacheWriteTokens(other: LogOtherData): number {
-  const cacheWrite5m = other.cache_creation_tokens_5m || 0
-  const cacheWrite1h = other.cache_creation_tokens_1h || 0
-  if (cacheWrite5m > 0 || cacheWrite1h > 0) return cacheWrite5m + cacheWrite1h
-  return other.cache_creation_tokens || 0
-}
-
 function BillingBreakdown(props: { log: UsageLog; other: LogOtherData }) {
   const { t } = useTranslation()
-  const officialPrices = getOfficialUsdParts(props.other)
-  if (!officialPrices) {
-    return (
-      <DetailSection label={t('Billing Details')}>
-        <span className='text-xs tabular-nums'>
-          {formatLogQuota(props.log.quota)}
-        </span>
-      </DetailSection>
-    )
-  }
-
   return (
     <DetailSection label={t('Billing Details')}>
       <CostFormula
-        parts={officialPrices.parts}
-        perCall={officialPrices.perCall}
-        ratio={getHitPriceRatio(props.other)}
+        other={props.other}
+        input={props.log.prompt_tokens ?? 0}
+        output={props.log.completion_tokens ?? 0}
         quota={props.log.quota}
-        tokens={{
-          input: props.log.prompt_tokens || 0,
-          output: props.log.completion_tokens || 0,
-          cacheRead: props.other.cache_tokens || 0,
-          cacheWrite: getCacheWriteTokens(props.other),
-        }}
       />
     </DetailSection>
   )
@@ -209,15 +186,18 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
   const { t } = useTranslation()
   const promptTokens = props.log.prompt_tokens || 0
   const completionTokens = props.log.completion_tokens || 0
-  const hasTokens = promptTokens > 0 || completionTokens > 0
+  const cacheRead = props.other.cache_tokens ?? 0
+  const cacheWrite = getCacheWriteTokens(props.other)
+  const hasTokens = promptTokens > 0 || completionTokens > 0 || cacheRead > 0 || cacheWrite > 0
   if (!hasTokens) return null
 
   const unit = t('tokens')
   const items = [
     { label: t('Input'), value: promptTokens },
     { label: t('Output'), value: completionTokens },
-    { label: t('Cache Read'), value: props.other.cache_tokens || 0 },
-    { label: t('Cache Write'), value: getCacheWriteTokens(props.other) },
+    { label: t('Cache Read'), value: cacheRead },
+    { label: t('Cache Write'), value: cacheWrite },
+    { label: t('Cache hit rate'), value: formatCacheRate(promptTokens, cacheRead, cacheWrite) },
   ]
 
   return (
@@ -225,22 +205,23 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
       label={t('Token Breakdown')}
       contentClassName='border-0 bg-transparent p-0'
     >
-      <div className='grid grid-cols-2 overflow-hidden rounded-md border sm:grid-cols-4'>
+      <div className='grid grid-cols-2 overflow-hidden rounded-md border sm:grid-cols-5'>
         {items.map((item, index) => (
           <div
             key={item.label}
             className={cn(
               'min-w-0 px-2.5 py-2',
               index < items.length - 1 &&
-                'border-border/60 border-r max-sm:[&:nth-child(2)]:border-r-0',
-              index > 1 && 'border-border/60 border-t sm:border-t-0'
+                'border-border/60 border-r max-sm:even:border-r-0',
+              index > 1 && 'border-border/60 border-t sm:border-t-0',
+              index === items.length - 1 && 'max-sm:col-span-2'
             )}
           >
             <div className='text-muted-foreground truncate text-[11px]'>
               {item.label}
             </div>
             <div className='mt-0.5 truncate text-xs font-medium tabular-nums'>
-              {item.value.toLocaleString()} {unit}
+              {typeof item.value === 'number' ? `${item.value.toLocaleString()} ${unit}` : item.value}
             </div>
           </div>
         ))}

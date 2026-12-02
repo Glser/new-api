@@ -46,7 +46,7 @@ import {
   useWaffoPancakePayment,
 } from './hooks'
 import {
-  getDefaultPaymentType,
+  getRechargePaymentOptions,
   getMinTopupAmount,
   getPaymentMethodMinTopup,
   dispatchSelectedPayment,
@@ -138,30 +138,27 @@ export function Wallet(props: WalletProps) {
   useEffect(() => {
     if (topupInfo && !topupAmountInitializedRef.current) {
       topupAmountInitializedRef.current = true
-      const minTopup = getMinTopupAmount(topupInfo)
+      const first = getRechargePaymentOptions(topupInfo)[0]
+      const minTopup = first?.minimum ?? getMinTopupAmount(topupInfo)
       setTopupAmount(minTopup)
-
-      // Calculate initial payment amount with default payment type
-      const defaultPaymentType = getDefaultPaymentType(topupInfo)
-      calculatePaymentAmount(minTopup, defaultPaymentType)
+      if (first) {
+        setSelectedPaymentMethod(first.method)
+        setSelectedWaffoMethodIndex(first.waffoIndex)
+        void calculatePaymentAmount(minTopup, first.method.type)
+      }
     }
   }, [topupInfo, calculatePaymentAmount])
-
-  // Get current payment type (selected or default)
-  const getCurrentPaymentType = useCallback(() => {
-    return selectedPaymentMethod?.type || getDefaultPaymentType(topupInfo)
-  }, [selectedPaymentMethod, topupInfo])
 
   // Handle preset selection
   const handleSelectPreset = (preset: PresetAmount) => {
     setTopupAmount(preset.value)
-    calculatePaymentAmount(preset.value, getCurrentPaymentType())
+    if (selectedPaymentMethod) void calculatePaymentAmount(preset.value, selectedPaymentMethod.type)
   }
 
   // Handle topup amount change
   const handleTopupAmountChange = (amount: number) => {
     setTopupAmount(amount)
-    calculatePaymentAmount(amount, getCurrentPaymentType())
+    if (selectedPaymentMethod) void calculatePaymentAmount(amount, selectedPaymentMethod.type)
   }
 
   const handlePaymentMethodSelect = (method: PaymentMethod) => {

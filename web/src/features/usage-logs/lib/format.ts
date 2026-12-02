@@ -31,6 +31,23 @@ import { buildQuotaAuditOperation } from './quota-audit-operation'
 
 export { normalizeTierLabel }
 
+export function getCacheWriteTokens(other: LogOtherData | null): number {
+  const split =
+    (other?.cache_creation_tokens_5m ?? 0) + (other?.cache_creation_tokens_1h ?? 0)
+  return split || other?.cache_creation_tokens || 0
+}
+
+const cacheRateFormat = new Intl.NumberFormat('en', {
+  style: 'percent',
+  maximumFractionDigits: 1,
+  useGrouping: false,
+})
+
+export function formatCacheRate(input: number, read: number, write: number): string {
+  const total = input + write
+  return total > 0 ? cacheRateFormat.format(read / total) : '—'
+}
+
 const PARAM_OVERRIDE_ACTION_MAP: Record<string, string> = {
   set: 'Set',
   delete: 'Delete',

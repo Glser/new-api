@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import {
   Activity,
   Box,
+  BrainCircuit,
   ClipboardList,
   CreditCard,
   FileText,
@@ -27,6 +28,7 @@ import {
   LayoutDashboard,
   ListTodo,
   MessageSquare,
+  Palette,
   PlugZap,
   Radio,
   Settings,
@@ -39,8 +41,10 @@ import {
 import { useTranslation } from 'react-i18next'
 
 import { getSystemSettingsNavItems } from '@/components/layout/config/system-settings.config'
+import { getCreativeWorkbenchLink } from '@/components/layout/lib/url-utils'
 import type { SidebarData } from '@/components/layout/types'
 import { useIsAdmin } from '@/hooks/use-admin'
+import { useStatus } from '@/hooks/use-status'
 import { ROLE } from '@/lib/roles'
 
 /**
@@ -52,6 +56,8 @@ import { ROLE } from '@/lib/roles'
 export function useSidebarData(): SidebarData {
   const { t } = useTranslation()
   const isAdmin = useIsAdmin()
+  const { status } = useStatus()
+  const workbench = getCreativeWorkbenchLink(status?.studio_url)
   const systemSettingsItems = getSystemSettingsNavItems(t)
 
   return {
@@ -90,6 +96,19 @@ export function useSidebarData(): SidebarData {
                 },
               ]
             : []),
+          {
+            title: t('Model Square'),
+            url: '/pricing',
+            configUrls: ['/dashboard/overview'],
+            icon: BrainCircuit,
+          },
+          {
+            title: t('Creative workbench'),
+            url: workbench.to,
+            externalHref: workbench.href,
+            configUrls: ['/dashboard/overview'],
+            icon: Palette,
+          },
           {
             title: t('API Keys'),
             url: '/keys',

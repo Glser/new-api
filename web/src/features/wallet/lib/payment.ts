@@ -19,7 +19,6 @@ For commercial licensing, please contact support@quantumnous.com
 import {
   PAYMENT_TYPES,
   DEFAULT_PRESET_MULTIPLIERS,
-  DEFAULT_PAYMENT_TYPE,
   DEFAULT_MIN_TOPUP,
 } from '../constants'
 import type { PaymentMethod, PresetAmount, TopupInfo } from '../types'
@@ -119,32 +118,45 @@ export async function dispatchSelectedPayment(
   return processors.regular(topupAmount, paymentMethod.type)
 }
 
-/**
- * Get default payment type from topup info
- */
-export function getDefaultPaymentType(topupInfo: TopupInfo | null): string {
-  if (!topupInfo) {
-    return DEFAULT_PAYMENT_TYPE
-  }
+export interface RechargePaymentOption {
+  key: string
+  method: PaymentMethod
+  minimum: number
+  waffoIndex: number | null
+}
 
-  // Return first available payment method or default
-  if (topupInfo.pay_methods?.length > 0) {
-    return topupInfo.pay_methods[0].type
+export function getRechargePaymentOptions(info: TopupInfo | null): RechargePaymentOption[] {
+  const options: RechargePaymentOption[] = (info?.pay_methods || [])
+    .filter((method) => {
+      if (method.type === PAYMENT_TYPES.WAFFO) return false // Waffo requires a specific method index below.
+      if (method.type === PAYMENT_TYPES.STRIPE) return info?.enable_stripe_topup
+      if (method.type === PAYMENT_TYPES.WAFFO_PANCAKE) {
+        return info?.enable_waffo_pancake_topup
+      }
+      return info?.enable_online_topup
+    })
+    .map((method) => ({
+      key: method.type,
+      method,
+      minimum: getPaymentMethodMinTopup(info, method),
+      waffoIndex: null,
+    }))
+  if (info?.enable_waffo_topup) {
+    info.waffo_pay_methods?.forEach((method, index) => {
+      const paymentMethod = {
+        name: method.name,
+        type: PAYMENT_TYPES.WAFFO,
+        icon: method.icon,
+      }
+      options.push({
+        key: `waffo-${index}`,
+        method: paymentMethod,
+        minimum: getPaymentMethodMinTopup(info, paymentMethod),
+        waffoIndex: index,
+      })
+    })
   }
-
-  if (topupInfo.enable_stripe_topup) {
-    return PAYMENT_TYPES.STRIPE
-  }
-
-  if (topupInfo.enable_waffo_topup) {
-    return PAYMENT_TYPES.WAFFO
-  }
-
-  if (topupInfo.enable_waffo_pancake_topup) {
-    return PAYMENT_TYPES.WAFFO_PANCAKE
-  }
-
-  return DEFAULT_PAYMENT_TYPE
+  return options
 }
 
 /**

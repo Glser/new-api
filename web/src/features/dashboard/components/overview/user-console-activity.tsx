@@ -49,11 +49,15 @@ import { ModelBadge } from '@/features/usage-logs/components/model-badge'
 import { LOG_TYPE_ENUM } from '@/features/usage-logs/constants'
 import type { UsageLog } from '@/features/usage-logs/data/schema'
 import {
+  formatCacheRate,
+  getCacheWriteTokens,
   formatModelName,
   getReasoningEffortVariant,
   getTieredBillingSummary,
   parseLogOther,
 } from '@/features/usage-logs/lib/format'
+import { CostFormula } from '@/features/usage-logs/lib/hit-pricing'
+import { getGroupRatio, type UserGroupMap } from '@/features/usage-logs/lib/group-discount'
 import { isPerCallBilling } from '@/features/usage-logs/lib/utils'
 import type { LogOtherData } from '@/features/usage-logs/types'
 import { getUserGroups } from '@/lib/api'
@@ -72,9 +76,6 @@ interface UserConsoleActivityProps {
   loading?: boolean
   showUser?: boolean
 }
-
-type UserGroupInfo = { desc: string; ratio: number | string }
-type UserGroupMap = Record<string, UserGroupInfo>
 
 const PRICE_FORMAT_OPTS = {
   digitsLarge: 4,
@@ -212,50 +213,6 @@ const HIT_PRICE_LABELS: Record<HitPriceKind, string> = {
   cacheWrite: 'Cache Write',
 }
 
-function CostFormula(props: {
-  parts: HitPricePart[]
-  perCall: boolean
-  ratio: number | null
-  quota: number
-  tokens: Record<HitPriceKind, number>
-}) {
-  const { t } = useTranslation()
-  const ratio = props.ratio
-  if (ratio == null) {
-    return <span className='text-muted-foreground'>-</span>
-  }
-
-  if (props.perCall) {
-    const price = props.parts[0]?.price
-    if (price == null) return <span className='text-muted-foreground'>-</span>
-    const expr = formatUsdAmount(price * ratio)
-    return (
-      <span className='block text-xs leading-snug tabular-nums'>
-        {expr} = {formatLogQuota(props.quota)}
-      </span>
-    )
-  }
-
-  const terms = props.parts.flatMap((part) => {
-    const count = props.tokens[part.kind] ?? 0
-    if (count <= 0) return []
-    return [
-      `${t(HIT_PRICE_LABELS[part.kind])} ${count.toLocaleString()}×${formatUsdAmount(part.price * ratio)}`,
-    ]
-  })
-  if (terms.length === 0) {
-    return <span className='text-muted-foreground'>-</span>
-  }
-  const sum = terms.join(' + ')
-  const grouped = terms.length > 1 ? `(${sum})` : sum
-  const expr = `${grouped} ÷ 1M`
-  return (
-    <span className='block text-xs leading-snug break-words tabular-nums'>
-      {expr} = {formatLogQuota(props.quota)}
-    </span>
-  )
-}
-
 function HitPriceConfig(props: {
   parts: HitPricePart[]
   displayParts?: HitPriceDisplayPart[]
@@ -310,37 +267,6 @@ function UsageStat(props: {
   )
 }
 
-function parseConfiguredRatio(
-  value: number | string | undefined
-): number | null {
-  if (typeof value === 'number' && Number.isFinite(value)) return value
-  if (typeof value === 'string' && value.trim()) {
-    const parsed = Number(value)
-    if (Number.isFinite(parsed)) return parsed
-  }
-  return null
-}
-
-function getGroupRatio(
-  other: LogOtherData | null,
-  group: string,
-  groups: UserGroupMap
-): number | null {
-  const userGroupRatio = other?.user_group_ratio
-  if (
-    userGroupRatio != null &&
-    userGroupRatio !== -1 &&
-    Number.isFinite(userGroupRatio)
-  ) {
-    return userGroupRatio
-  }
-  const groupRatio = other?.group_ratio
-  if (groupRatio != null && Number.isFinite(groupRatio)) {
-    return groupRatio
-  }
-  return parseConfiguredRatio(groups[group]?.ratio)
-}
-
 function ActivityRows(props: {
   logs: UsageLog[]
   loading?: boolean
@@ -386,12 +312,7 @@ function ActivityRows(props: {
     const promptTokens = log.prompt_tokens ?? 0
     const completionTokens = log.completion_tokens ?? 0
     const cacheReadTokens = other?.cache_tokens || 0
-    const cacheWrite5m = other?.cache_creation_tokens_5m || 0
-    const cacheWrite1h = other?.cache_creation_tokens_1h || 0
-    const cacheWriteTokens =
-      cacheWrite5m > 0 || cacheWrite1h > 0
-        ? cacheWrite5m + cacheWrite1h
-        : other?.cache_creation_tokens || 0
+    const cacheWriteTokens = getCacheWriteTokens(other)
     const group = (log.group || other?.group || '').trim()
     const groupRatio = getGroupRatio(other, group, props.groups)
     const reasoningEffort = other?.reasoning_effort?.trim()
@@ -522,6 +443,10 @@ function ActivityRows(props: {
                     {colon}
                     {formatTokens(cacheWriteTokens)}
                   </div>
+                  <div>
+                    {t('Cache hit rate')}{colon}
+                    {formatCacheRate(promptTokens, cacheReadTokens, cacheWriteTokens)}
+                  </div>
                 </div>
               </PopoverContent>
             </Popover>
@@ -544,16 +469,10 @@ function ActivityRows(props: {
               </PopoverTrigger>
               <PopoverContent align='center' className='w-auto max-w-sm p-3'>
                 <CostFormula
-                  parts={officialPrices.parts}
-                  perCall={officialPrices.perCall}
-                  ratio={groupRatio}
+                  other={other}
+                  input={log.prompt_tokens ?? 0}
+                  output={log.completion_tokens ?? 0}
                   quota={log.quota}
-                  tokens={{
-                    input: promptTokens,
-                    output: completionTokens,
-                    cacheRead: cacheReadTokens,
-                    cacheWrite: cacheWriteTokens,
-                  }}
                 />
               </PopoverContent>
             </Popover>

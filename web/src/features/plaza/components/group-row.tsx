@@ -73,7 +73,7 @@ export function PlazaGroupRow(props: {
   const prefixes = useSystemConfigStore(
     (state) => state.config.currency.modelSquareUsdPricePrefixes
   )
-  const label = t('Price')
+  const label = t('Channel discount')
 
   const options: PlazaFilterChipOption[] = [
     {

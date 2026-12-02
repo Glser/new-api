@@ -22,15 +22,8 @@ import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 
-import { getPaymentIcon } from '../lib'
+import { getPaymentIcon, type RechargePaymentOption } from '../lib'
 import type { PaymentMethod } from '../types'
-
-export interface RechargePaymentOption {
-  key: string
-  method: PaymentMethod
-  minimum: number
-  waffoIndex: number | null
-}
 
 interface RechargePaymentOptionsProps {
   options: RechargePaymentOption[]

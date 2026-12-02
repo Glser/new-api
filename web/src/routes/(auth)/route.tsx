@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { createFileRoute, Outlet, useRouterState } from '@tanstack/react-router'
+import { createFileRoute, Outlet, useMatches } from '@tanstack/react-router'
 
 import { AuthSplitLayout } from '@/features/auth/auth-split-layout'
 
@@ -29,8 +29,9 @@ const SPLIT_AUTH_PATHS = new Set([
 ])
 
 function AuthGroupLayout() {
-  const pathname = useRouterState({
-    select: (state) => state.location.pathname,
+  const pathname = useMatches({
+    // Keep the outgoing form inside its layout while the next route loads.
+    select: (matches) => matches.at(-1)?.pathname ?? '',
   })
 
   if (!SPLIT_AUTH_PATHS.has(pathname)) {
@@ -38,7 +39,7 @@ function AuthGroupLayout() {
   }
 
   return (
-    <AuthSplitLayout>
+    <AuthSplitLayout pathname={pathname}>
       <Outlet />
     </AuthSplitLayout>
   )

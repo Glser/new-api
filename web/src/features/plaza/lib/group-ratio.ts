@@ -17,10 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-import {
-  FIXED_USD_EXCHANGE_RATE,
-  formatPriceRatio,
-} from '@/features/pricing/lib/usd-price'
+import { FIXED_USD_EXCHANGE_RATE } from '@/features/pricing/lib/usd-price'
 import type { GroupPriceCurrency } from '@/features/pricing/types'
 
 const VALID_GROUP_PRICE_CURRENCIES = new Set<string>(['CNY', 'USD', 'MIXED'])
@@ -32,30 +29,29 @@ export function isValidGroupPriceCurrency(
   return value !== undefined && VALID_GROUP_PRICE_CURRENCIES.has(value)
 }
 
+const badgeNumber = new Intl.NumberFormat('en', {
+  maximumFractionDigits: 2,
+  useGrouping: false,
+})
+
+function formatBadgeValue(ratio: number): string {
+  const value = badgeNumber.format(ratio)
+  // A positive discount must not look like a free channel after rounding.
+  return ratio > 0 && value === '0' ? '<0.01' : value
+}
+
 export function formatGroupRatio(
   ratio: number | undefined
 ): string | undefined {
-  if (ratio == null) return undefined
-  const formatted = Number.isInteger(ratio)
-    ? ratio.toString()
-    : ratio.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')
-  return `x${formatted}`
+  return ratio == null ? undefined : `x${formatBadgeValue(ratio)}`
 }
 
-/**
- * USD 口径的分组倍率徽章：原始倍率 ÷ 固定汇率，保留两位小数。
- * 两位小数舍入成 0.00 的小倍率退回有效数字表示，避免把 0.04 显示成 0.00。
- */
 export function formatUsdGroupRatioBadge(
   ratio: number | undefined
 ): string | undefined {
-  if (ratio == null) return undefined
-  const converted = ratio / FIXED_USD_EXCHANGE_RATE
-  const twoDecimals = converted.toFixed(2)
-  if (twoDecimals === '0.00' && converted > 0) {
-    return `x${converted.toPrecision(2)}`
-  }
-  return `x${twoDecimals}`
+  return ratio == null
+    ? undefined
+    : formatGroupRatio(ratio / FIXED_USD_EXCHANGE_RATE)
 }
 
 /**
@@ -75,5 +71,5 @@ export function resolveGroupRatioBadgeValue(
     const badge = formatUsdGroupRatioBadge(numeric)
     return badge ? badge.slice(1) : null
   }
-  return formatPriceRatio(numeric)
+  return formatBadgeValue(numeric)
 }

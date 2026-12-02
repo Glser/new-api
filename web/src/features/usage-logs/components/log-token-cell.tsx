@@ -18,48 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { TooltipHint } from '@/components/ui/tooltip'
 
+import { getLogDiscountBadge, type UserGroupMap } from '../lib/group-discount'
 import type { LogOtherData } from '../types'
-
-type UserGroupInfo = { desc: string; ratio: number | string }
-type UserGroupMap = Record<string, UserGroupInfo>
-
-function formatRatioCompact(ratio: number | undefined): string {
-  if (ratio == null || !Number.isFinite(ratio)) return '-'
-  return ratio % 1 === 0
-    ? String(ratio)
-    : ratio.toFixed(4).replace(/\.?0+$/, '')
-}
-
-function parseConfiguredRatio(
-  value: number | string | undefined
-): number | null {
-  if (typeof value === 'number' && Number.isFinite(value)) return value
-  if (typeof value === 'string' && value.trim()) {
-    const parsed = Number(value)
-    if (Number.isFinite(parsed)) return parsed
-  }
-  return null
-}
-
-function getGroupRatio(
-  other: LogOtherData | null,
-  group: string,
-  groups: UserGroupMap
-): number | null {
-  const userGroupRatio = other?.user_group_ratio
-  if (
-    userGroupRatio != null &&
-    userGroupRatio !== -1 &&
-    Number.isFinite(userGroupRatio)
-  ) {
-    return userGroupRatio
-  }
-  const groupRatio = other?.group_ratio
-  if (groupRatio != null && Number.isFinite(groupRatio)) {
-    return groupRatio
-  }
-  return parseConfiguredRatio(groups[group]?.ratio)
-}
 
 interface LogTokenCellProps {
   tokenName?: string | null
@@ -70,10 +30,9 @@ interface LogTokenCellProps {
 }
 
 export function LogTokenCell(props: LogTokenCellProps) {
-  const groups = props.groups ?? {}
   const tokenName = props.tokenName?.trim() || ''
   const group = (props.group || props.other?.group || '').trim()
-  const groupRatio = getGroupRatio(props.other, group, groups)
+  const discountBadge = getLogDiscountBadge(props.other, group, props.groups)
   const sensitiveVisible = props.sensitiveVisible ?? true
   let displayName = '-'
   if (tokenName) {
@@ -93,7 +52,7 @@ export function LogTokenCell(props: LogTokenCellProps) {
           {displayName}
         </span>
       </TooltipHint>
-      {displayGroup || groupRatio != null ? (
+      {displayGroup || discountBadge != null ? (
         <span className='flex max-w-full items-center justify-center gap-1 text-[10px]! leading-none @min-[48rem]/activity:text-[12px]!'>
           {displayGroup ? (
             <TooltipHint content={sensitiveVisible ? displayGroup : undefined}>
@@ -102,9 +61,9 @@ export function LogTokenCell(props: LogTokenCellProps) {
               </span>
             </TooltipHint>
           ) : null}
-          {groupRatio != null ? (
+          {discountBadge != null ? (
             <span className='shrink-0 rounded bg-lime-400 px-1 py-px text-[10px]! font-semibold text-black tabular-nums @min-[48rem]/activity:text-[12px]!'>
-              {formatRatioCompact(groupRatio)}x
+              {discountBadge}
             </span>
           ) : null}
         </span>

@@ -36,6 +36,7 @@ const POSITION_STORAGE_KEY = 'contact-support-widget-position'
 const BUTTON_SIZE = 56
 const VIEWPORT_MARGIN = 24
 const DRAG_THRESHOLD = 6
+const DISPLAY_DURATION_MS = 5000
 
 type WidgetPosition = {
   x: number
@@ -187,7 +188,6 @@ export function ContactSupportWidget() {
   const { resolvedTheme } = useTheme()
   const pathname = useRouterState({ select: (s) => s.location.pathname })
   const isDark = resolvedTheme === 'dark'
-  const [open, setOpen] = useState(false)
   const [isDragging, setIsDragging] = useState(false)
   const [typedText, setTypedText] = useState('')
   const { status } = useStatus()
@@ -197,23 +197,27 @@ export function ContactSupportWidget() {
     [imageConfig]
   )
   const hasImages = imageSources.length > 0
-  const showImage = open && hasImages
   const nextImageRef = useRef({ config: '', index: 0 })
-  const [selectedImage, setSelectedImage] = useState({ config: '', src: '' })
-  const imageSrc =
-    selectedImage.config === imageConfig ? selectedImage.src : imageSources[0]
+  const [selection, setSelection] = useState<{
+    mode: 'manual' | 'auto'
+    config: string
+    index: number
+  } | null>(null)
+  const currentImage = selection?.config === imageConfig ? selection : null
+  const imageSrc = currentImage ? imageSources[currentImage.index] : undefined
+  const showImage = Boolean(imageSrc)
   const docsLine = t('For AI tool setup issues, check the docs first')
   const contactLine = t('Got a question? Click me to contact support')
+  const announcements = status?.announcements_enabled
+    ? status.announcements
+    : undefined
   const speechLines = useMemo(() => {
-    const announcementsEnabled = status?.announcements_enabled ?? false
-    const announcements = announcementsEnabled
-      ? ((status?.announcements || []) as Record<string, unknown>[]).slice(0, 3)
-      : []
-    const lines = announcements
+    const lines = (Array.isArray(announcements) ? announcements : [])
+      .slice(0, 3)
       .map((item) => announcementPlainText(String(item?.content || '')))
       .filter((line) => line.length > 0)
     return [...lines, docsLine, ...(hasImages ? [contactLine] : [])]
-  }, [status, docsLine, contactLine, hasImages])
+  }, [announcements, docsLine, contactLine, hasImages])
   const [position, setPosition] = useState<WidgetPosition>(() =>
     clampPosition(readStoredPosition() ?? getDefaultPosition())
   )
@@ -233,7 +237,7 @@ export function ContactSupportWidget() {
 
   useEffect(() => {
     if (pathname.startsWith('/setup')) return
-    if (speechLines.length === 0) return
+    if (showImage || speechLines.length === 0) return
 
     const reduceMotion = window.matchMedia(
       '(prefers-reduced-motion: reduce)'
@@ -245,6 +249,10 @@ export function ContactSupportWidget() {
 
     const nextLine = () => {
       if (cancelled) return
+      if (lineIndex === speechLines.length - 1 && hasImages) {
+        setSelection({ mode: 'auto', config: imageConfig, index: 0 })
+        return
+      }
       lineIndex = (lineIndex + 1) % speechLines.length
       startLine()
     }
@@ -259,7 +267,7 @@ export function ContactSupportWidget() {
         timer = window.setTimeout(typeNext, 90)
         return
       }
-      timer = window.setTimeout(nextLine, 5000)
+      timer = window.setTimeout(nextLine, DISPLAY_DURATION_MS)
     }
 
     const startLine = () => {
@@ -267,7 +275,7 @@ export function ContactSupportWidget() {
       const line = speechLines[lineIndex] || ''
       if (reduceMotion || line.length === 0) {
         setTypedText(line)
-        timer = window.setTimeout(nextLine, 5000)
+        timer = window.setTimeout(nextLine, DISPLAY_DURATION_MS)
         return
       }
       charIndex = 0
@@ -280,7 +288,21 @@ export function ContactSupportWidget() {
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [pathname, speechLines])
+  }, [pathname, speechLines, showImage, hasImages, imageConfig])
+
+  useEffect(() => {
+    if (currentImage?.mode !== 'auto' || pathname.startsWith('/setup')) return
+    const timer = window.setTimeout(() => {
+      const next = currentImage.index + 1
+      setSelection((current) => {
+        if (current !== currentImage) return current
+        return next < imageSources.length
+          ? { ...currentImage, index: next }
+          : null
+      })
+    }, DISPLAY_DURATION_MS)
+    return () => window.clearTimeout(timer)
+  }, [currentImage, imageSources.length, pathname])
 
   useEffect(() => {
     if (pathname.startsWith('/setup')) {
@@ -411,7 +433,7 @@ export function ContactSupportWidget() {
 
     if (drag.moved) {
       suppressClickRef.current = true
-      setOpen(false)
+      setSelection(null)
       setPosition((current) => {
         const next = clampPosition(current)
         savePosition(next)
@@ -437,13 +459,14 @@ export function ContactSupportWidget() {
       ballRef.current?.spin(1)
       return
     }
-    setOpen((current) => !current)
-    if (!open) {
+    if (showImage) {
+      setSelection(null)
+    } else {
       if (nextImageRef.current.config !== imageConfig) {
         nextImageRef.current = { config: imageConfig, index: 0 }
       }
       const index = nextImageRef.current.index
-      setSelectedImage({ config: imageConfig, src: imageSources[index] })
+      setSelection({ mode: 'manual', config: imageConfig, index })
       nextImageRef.current.index = (index + 1) % imageSources.length
       ballRef.current?.spin(1)
     }
@@ -489,7 +512,7 @@ export function ContactSupportWidget() {
           aria-hidden='true'
         />
       </button>
-      {showImage && (
+      {imageSrc && (
         <div className='bg-popover text-popover-foreground ring-foreground/10 pointer-events-auto absolute right-0 bottom-full mb-3 w-72 rounded-xl p-3 shadow-md ring-1'>
           <div className='mb-2'>
             <div className='text-sm font-medium'>{t('Contact Support')}</div>

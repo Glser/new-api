@@ -31,11 +31,10 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { formatLocalCurrencyAmount } from '@/lib/currency'
 
-import { PAYMENT_TYPES } from '../../constants'
 import {
   formatCurrency,
   getMinTopupAmount,
-  getPaymentMethodMinTopup,
+  getRechargePaymentOptions,
 } from '../../lib'
 import type {
   CreemProduct,
@@ -46,10 +45,7 @@ import type {
 } from '../../types'
 import { CreemProductsSection } from '../creem-products-section'
 import { RechargeAmountOptions } from '../recharge-amount-options'
-import {
-  RechargePaymentOptions,
-  type RechargePaymentOption,
-} from '../recharge-payment-options'
+import { RechargePaymentOptions } from '../recharge-payment-options'
 
 interface RechargeDialogProps {
   open: boolean
@@ -81,35 +77,7 @@ export function RechargeDialog(props: RechargeDialogProps) {
     info?.enable_waffo_topup ||
     info?.enable_waffo_pancake_topup
   )
-  const options: RechargePaymentOption[] = (info?.pay_methods || [])
-    .filter((method) => {
-      if (method.type === PAYMENT_TYPES.STRIPE) return info?.enable_stripe_topup
-      if (method.type === PAYMENT_TYPES.WAFFO_PANCAKE) {
-        return info?.enable_waffo_pancake_topup
-      }
-      return info?.enable_online_topup
-    })
-    .map((method) => ({
-      key: method.type,
-      method,
-      minimum: getPaymentMethodMinTopup(info, method),
-      waffoIndex: null,
-    }))
-  if (info?.enable_waffo_topup) {
-    info.waffo_pay_methods?.forEach((method, index) => {
-      const paymentMethod = {
-        name: method.name,
-        type: PAYMENT_TYPES.WAFFO,
-        icon: method.icon,
-      }
-      options.push({
-        key: `waffo-${index}`,
-        method: paymentMethod,
-        minimum: getPaymentMethodMinTopup(info, paymentMethod),
-        waffoIndex: index,
-      })
-    })
-  }
+  const options = getRechargePaymentOptions(info)
   const selectedOption = options.find(
     (option) =>
       option.method.type === props.selectedMethod?.type &&

@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { useRouterState } from '@tanstack/react-router'
 import {
   Sparkles,
   ArrowUpRight,
@@ -608,11 +607,8 @@ function ModelCardItem(props: { item: ModelCardData }) {
   )
 }
 
-export function AuthSplitLayout({ children }: { children: ReactNode }) {
+export function AuthSplitLayout(props: { children: ReactNode; pathname: string }) {
   const { t } = useTranslation()
-  const pathname = useRouterState({
-    select: (state) => state.location.pathname,
-  })
   const { status } = useStatus()
   // 1. 动态读取后台配置的 agents (来自 /api/status 中的 agents 字段)
   const agents: AgentItem[] = useMemo(() => {
@@ -751,14 +747,14 @@ export function AuthSplitLayout({ children }: { children: ReactNode }) {
             <div className='border-border/60 bg-card/75 dark:bg-card/45 w-full max-w-[25rem] rounded-3xl border p-7 shadow-xl shadow-black/[0.03] backdrop-blur-2xl [--autofill-bg:color-mix(in_oklch,var(--card)_75%,var(--background))] sm:p-9 dark:shadow-black/30 dark:[--autofill-bg:color-mix(in_oklch,var(--card)_45%,var(--background))]'>
               <AnimatePresence mode='wait' initial={false}>
                 <motion.div
-                  key={pathname}
+                  key={props.pathname}
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
                   transition={{ duration: 0.18, ease: 'easeOut' }}
                   className='space-y-7'
                 >
-                  {children}
+                  {props.children}
                 </motion.div>
               </AnimatePresence>
             </div>

@@ -21,7 +21,7 @@ import { BrainCircuit, KeyRound, Palette } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { normalizeExternalHref } from '@/components/layout/lib/url-utils'
+import { getCreativeWorkbenchLink } from '@/components/layout/lib/url-utils'
 import { ShineButton } from '@/components/ui/button'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import type { ConsoleDataScope } from '@/features/dashboard/lib'
@@ -62,7 +62,7 @@ export function UserConsoleStart(props: {
 }) {
   const { t } = useTranslation()
   const { status } = useStatus()
-  const studioUrl = normalizeExternalHref(status?.studio_url)
+  const workbench = getCreativeWorkbenchLink(status?.studio_url)
   const onDataScopeChange = props.onDataScopeChange
 
   return (
@@ -104,11 +104,7 @@ export function UserConsoleStart(props: {
           <BrainCircuit data-icon='inline-start' />
           {t('Browse models')}
         </ShineAction>
-        <ShineAction
-          to='/playground'
-          href={studioUrl || undefined}
-          solid
-        >
+        <ShineAction {...workbench} solid>
           <Palette data-icon='inline-start' />
           {t('Creative workbench')}
         </ShineAction>

@@ -41,6 +41,7 @@ type BaseNavItem = {
  * Navigation link type - single link item
  */
 export type NavLink = BaseNavItem & {
+  externalHref?: string
   url: LinkProps['to'] | (string & {})
   items?: never
   type?: never

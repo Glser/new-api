@@ -153,3 +153,11 @@ export function normalizeExternalHref(href: string | undefined): string {
   if (trimmed.startsWith('//')) return `https:${trimmed}`
   return `https://${trimmed}`
 }
+
+/** Console and sidebar share the configured studio link and its in-app fallback. */
+export function getCreativeWorkbenchLink(studioUrl: string | undefined) {
+  return {
+    to: '/playground' as const,
+    href: normalizeExternalHref(studioUrl) || undefined,
+  }
+}
