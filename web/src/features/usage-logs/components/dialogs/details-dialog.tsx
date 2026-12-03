@@ -197,7 +197,7 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
     { label: t('Output'), value: completionTokens },
     { label: t('Cache Read'), value: cacheRead },
     { label: t('Cache Write'), value: cacheWrite },
-    { label: t('Cache hit rate'), value: formatCacheRate(promptTokens, cacheRead, cacheWrite) },
+    { label: t('Cache hit rate'), value: formatCacheRate(promptTokens, props.other) },
   ]
 
   return (

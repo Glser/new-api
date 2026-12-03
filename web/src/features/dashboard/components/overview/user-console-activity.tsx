@@ -445,7 +445,7 @@ function ActivityRows(props: {
                   </div>
                   <div>
                     {t('Cache hit rate')}{colon}
-                    {formatCacheRate(promptTokens, cacheReadTokens, cacheWriteTokens)}
+                    {formatCacheRate(promptTokens, other)}
                   </div>
                 </div>
               </PopoverContent>

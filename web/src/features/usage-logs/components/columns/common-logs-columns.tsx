@@ -626,7 +626,7 @@ export function useCommonLogsColumns(
                     </div>
                     <div>
                       {t('Cache hit rate')}:{' '}
-                      {formatCacheRate(promptTokens, cacheReadTokens, cacheWriteTokens)}
+                      {formatCacheRate(promptTokens, other)}
                     </div>
                   </div>
                 </PopoverContent>

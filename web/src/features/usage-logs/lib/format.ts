@@ -34,7 +34,9 @@ export { normalizeTierLabel }
 export function getCacheWriteTokens(other: LogOtherData | null): number {
   const split =
     (other?.cache_creation_tokens_5m ?? 0) + (other?.cache_creation_tokens_1h ?? 0)
-  return split || other?.cache_creation_tokens || 0
+  return (
+    other?.cache_write_tokens ?? Math.max(split, other?.cache_creation_tokens ?? 0)
+  )
 }
 
 const cacheRateFormat = new Intl.NumberFormat('en', {
@@ -43,9 +45,31 @@ const cacheRateFormat = new Intl.NumberFormat('en', {
   useGrouping: false,
 })
 
-export function formatCacheRate(input: number, read: number, write: number): string {
-  const total = input + write
-  return total > 0 ? cacheRateFormat.format(read / total) : '—'
+export function formatCacheRate(
+  prompt: number,
+  other: LogOtherData | null
+): string {
+  const read = other?.cache_tokens ?? 0
+  let total = other?.input_tokens_total
+  if (total == null) {
+    const legacyClaude = other?.usage_semantic == null && other?.claude === true
+    // Old Claude logs can be inclusive or net. More hits than prompt proves net input.
+    if (legacyClaude && read > 0 && read <= prompt) return '—'
+    total = prompt
+    if (other?.usage_semantic === 'anthropic' || legacyClaude) {
+      total += read + getCacheWriteTokens(other)
+    }
+  }
+  if (
+    !Number.isFinite(total) ||
+    total <= 0 ||
+    !Number.isFinite(read) ||
+    read < 0 ||
+    read > total
+  ) {
+    return '—'
+  }
+  return cacheRateFormat.format(read / total)
 }
 
 const PARAM_OVERRIDE_ACTION_MAP: Record<string, string> = {
