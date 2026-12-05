@@ -32,6 +32,7 @@ export type ComboboxInputOption = {
 }
 
 interface ComboboxInputProps {
+  disabled?: boolean
   options: readonly ComboboxInputOption[]
   value?: string
   onValueChange: (value: string) => void
@@ -55,6 +56,7 @@ export function ComboboxInput({
   emptyText = 'No option found.',
   className,
   id,
+  disabled = false,
   allowCustomValue = false,
   openOnFocus = true,
   onKeyDown,
@@ -180,6 +182,7 @@ export function ComboboxInput({
     <div ref={containerRef} className='relative'>
       <Input
         ref={inputRef}
+        disabled={disabled}
         id={id}
         type='text'
         role='combobox'

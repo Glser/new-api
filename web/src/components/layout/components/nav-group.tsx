@@ -146,6 +146,11 @@ function SidebarMenuLink({ item, href }: { item: NavLink; href: string }) {
       >
         {item.icon && <item.icon className='shrink-0' />}
         <span className='min-w-0 flex-1 truncate'>{item.title}</span>
+        {item.isNew && (
+          <Badge className='h-4 border-0 bg-red-600 px-1.5 text-[10px] font-bold tracking-wide text-white group-data-[collapsible=icon]:hidden'>
+            NEW
+          </Badge>
+        )}
         {item.badge && <NavBadge>{item.badge}</NavBadge>}
       </SidebarMenuButton>
     </SidebarMenuItem>

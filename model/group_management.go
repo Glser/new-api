@@ -143,6 +143,11 @@ func DeleteManagedGroup(name, replacement string) (GroupDeleteResult, error) {
 				return err
 			}
 		}
+		// Detection targets are configuration, not business data: a deleted
+		// group takes its targets and their check history with it.
+		if err := DeleteGroupIQTargetsByGroup(tx, name); err != nil {
+			return err
+		}
 		return nil
 	})
 	if err != nil {
@@ -298,7 +303,7 @@ func RenameManagedGroup(oldName, newName string) error {
 				return err
 			}
 		}
-		return nil
+		return RenameGroupIQTargets(tx, oldName, newName)
 	})
 	if err != nil {
 		return err

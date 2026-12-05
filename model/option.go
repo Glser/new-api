@@ -286,6 +286,12 @@ func validateOptionValue(key string, value string) error {
 	if key == operation_setting.SystemTaskRetentionDaysOptionKey {
 		return operation_setting.ValidateSystemTaskRetentionDays(value)
 	}
+	if key == operation_setting.GroupIQGatewayAddressOptionKey {
+		return operation_setting.ValidateGroupIQGatewayAddress(value)
+	}
+	if key == operation_setting.GroupIQRetentionDaysOptionKey {
+		return operation_setting.ValidateGroupIQRetentionDays(value)
+	}
 	if key == "MaxTokenAutoGroups" {
 		return setting.ValidateMaxTokenAutoGroups(value)
 	}

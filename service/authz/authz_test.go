@@ -154,11 +154,19 @@ func TestSetUserPermissionsStoresOnlyOverrides(t *testing.T) {
 			ActionSensitiveWrite: true,
 			ActionSecretView:     false,
 		},
+		// Resources the caller did not mention report their role baseline.
+		ResourceGroupIQ: {
+			ActionRead:    true,
+			ActionOperate: true,
+			ActionWrite:   true,
+		},
 		ResourceTaskPlugin: {
 			ActionBind: false,
 		},
 		ResourceAudit: {ActionRead: false},
 	}, ExplicitUserPermissions(42))
+	// Only entries that differ from the baseline are stored, so group_iq's
+	// administrator defaults add nothing to the overrides.
 	assert.Equal(t, PermissionsMap{
 		ResourceChannel: {
 			ActionSensitiveWrite: true,
@@ -185,6 +193,11 @@ func TestSetUserPermissionsStoresOnlyOverrides(t *testing.T) {
 			ActionWrite:          true,
 			ActionSensitiveWrite: false,
 			ActionSecretView:     false,
+		},
+		ResourceGroupIQ: {
+			ActionRead:    true,
+			ActionOperate: true,
+			ActionWrite:   true,
 		},
 		ResourceTaskPlugin: {
 			ActionBind: false,

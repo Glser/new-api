@@ -79,8 +79,16 @@ var accessTokenExemptRoutes = []string{
 // accessTokenHelperRoutes are declared through handlePermissionRoute outside
 // channelPermissionRoutes.
 var accessTokenHelperRoutes = map[string]authz.Permission{
-	"GET /api/task_plugin_options": authz.TaskPluginBind,
-	"GET /api/audit":               authz.AuditRead,
+	"GET /api/task_plugin_options":  authz.TaskPluginBind,
+	"GET /api/audit":                authz.AuditRead,
+	"GET /api/group-iq/options":     authz.GroupIQRead,
+	"POST /api/group-iq/check":      authz.GroupIQOperate,
+	"POST /api/group-iq/":           authz.GroupIQWrite,
+	"GET /api/group-iq/:id/runs":    authz.GroupIQRead,
+	"POST /api/group-iq/:id/check":  authz.GroupIQOperate,
+	"PUT /api/group-iq/:id/enabled": authz.GroupIQWrite,
+	"PUT /api/group-iq/:id":         authz.GroupIQWrite,
+	"DELETE /api/group-iq/:id":      authz.GroupIQWrite,
 }
 
 func newAccessTokenScopeTestEngine(t *testing.T) *gin.Engine {

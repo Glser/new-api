@@ -528,12 +528,21 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		// to cache_creation_tokens.
 		other.SetPublic("cache_write_tokens", cacheWriteTokens)
 	}
+	inputTokens := summary.PromptTokens
+	if summary.IsClaudeUsageSemantic {
+		inputTokens += summary.CacheTokens + cacheWriteTokens
+	}
 	if relayInfo.GetFinalRequestRelayFormat() != types.RelayFormatClaude && billingUsage != nil && billingUsage.UsageSource != "" && billingUsage.InputTokens > 0 {
+		inputTokens = billingUsage.InputTokens
 		// input_tokens_total: explicit normalized total input used by the usage log UI.
 		// Only write this field when upstream/current conversion has already provided a
 		// reliable total input value and tagged the usage source. Do not infer it from
 		// prompt/cache fields here, otherwise old upstream payloads may be double-counted.
 		other.SetPublic("input_tokens_total", billingUsage.InputTokens)
+	}
+	if originUsage != nil && !common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens) && inputTokens > 0 && summary.CacheTokens >= 0 && summary.CacheTokens <= inputTokens {
+		relayInfo.PerformanceInputTokens = int64(inputTokens)
+		relayInfo.PerformanceCacheReadTokens = int64(summary.CacheTokens)
 	}
 	if tieredBillingApplied {
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)

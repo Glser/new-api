@@ -24,6 +24,7 @@ import {
   CreditCard,
   FileText,
   FlaskConical,
+  HeartPulse,
   Key,
   LayoutDashboard,
   ListTodo,
@@ -62,6 +63,20 @@ export function useSidebarData(): SidebarData {
 
   return {
     navGroups: [
+      {
+        id: 'creative',
+        title: t('Creation'),
+        items: [
+          {
+            title: t('Creative workbench'),
+            url: workbench.to,
+            externalHref: workbench.href,
+            configUrls: ['/dashboard/overview'],
+            icon: Palette,
+            isNew: true,
+          },
+        ],
+      },
       {
         id: 'chat',
         title: t('Chat'),
@@ -102,12 +117,13 @@ export function useSidebarData(): SidebarData {
             configUrls: ['/dashboard/overview'],
             icon: BrainCircuit,
           },
+          // Readable by every signed-in user; only administrators get the
+          // configuration controls inside the page.
           {
-            title: t('Creative workbench'),
-            url: workbench.to,
-            externalHref: workbench.href,
-            configUrls: ['/dashboard/overview'],
-            icon: Palette,
+            title: t('Channel Status'),
+            url: '/group-iq',
+            icon: HeartPulse,
+            isNew: true,
           },
           {
             title: t('API Keys'),

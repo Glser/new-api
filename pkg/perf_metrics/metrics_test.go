@@ -291,6 +291,26 @@ func TestPerformanceAggregationAndFlush(t *testing.T) {
 			assert.Equal(t, 98.04, combined.Summary.SuccessRate)
 			assert.Equal(t, 99.01, combined.Models[0].SuccessRate)
 
+			t.Run("group rates weight all models and include unflushed samples", func(t *testing.T) {
+				group := "rates"
+				require.NoError(t, model.UpsertPerfMetric(&model.PerfMetric{ModelName: "one", Group: group, BucketTs: hour, RequestCount: 3, SuccessCount: 2, InputTokens: 100, CacheReadTokens: 70}))
+				bucket := &atomicBucket{}
+				bucket.add(Sample{Success: true, InputTokens: 300, CacheReadTokens: 30})
+				key := bucketKey{model: "two", group: group, bucketTs: hour}
+				hotBuckets.Store(key, bucket)
+				t.Cleanup(func() { hotBuckets.Delete(key) })
+				for attempt := 0; attempt < 2; attempt++ {
+					rates, err := QueryGroupRates([]string{group, "empty"}, 24)
+					require.NoError(t, err)
+					require.Equal(t, 75.0, *rates[group].Availability)
+					require.Equal(t, 25.0, *rates[group].CacheHitRate)
+					require.Equal(t, GroupRates{}, rates["empty"])
+					require.NotContains(t, rates, "inactive")
+					if attempt == 0 {
+						flushCompletedBuckets()
+					}
+				}
+			})
 			t.Run("recent models are summarized over their status sample hours", func(t *testing.T) {
 				for i := range 26 {
 					require.NoError(t, model.UpsertPerfMetric(&model.PerfMetric{

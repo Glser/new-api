@@ -47,6 +47,26 @@ func GetGroupEnabledModels(group string) []string {
 	return models
 }
 
+// GetEnabledModelsByGroup lists each routable model once per group.
+func GetEnabledModelsByGroup(groups []string) (map[string][]string, error) {
+	byGroup := make(map[string][]string, len(groups))
+	if len(groups) == 0 {
+		return byGroup, nil
+	}
+	var pairs []struct{ Group, Model string }
+	groupCol := clause.Column{Name: "group"}
+	err := DB.Model(&Ability{}).Distinct("group", "model").
+		Where("? IN ? AND enabled = ?", groupCol, groups, true).
+		Order(clause.OrderByColumn{Column: clause.Column{Name: "model"}}).Find(&pairs).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, pair := range pairs {
+		byGroup[pair.Group] = append(byGroup[pair.Group], pair.Model)
+	}
+	return byGroup, nil
+}
+
 func GetEnabledModels() []string {
 	var models []string
 	// Find distinct models

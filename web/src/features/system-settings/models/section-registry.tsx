@@ -30,6 +30,7 @@ import { ClaudeSettingsCard } from './claude-settings-card'
 import { GeminiSettingsCard } from './gemini-settings-card'
 import { GlobalSettingsCard } from './global-settings-card'
 import { GrokSettingsCard } from './grok-settings-card'
+import { GroupIqSettingsSection } from './group-iq-settings-section'
 import { RoutingReliabilitySection } from './routing-reliability-section'
 import { formatPrefixList } from './usd-price-prefixes'
 
@@ -53,6 +54,7 @@ const MODELS_SECTION_ALIASES = {
   'channel-affinity': 'global',
   'model-deployment': 'global',
   'rate-limit': 'global',
+  'group-detection': 'global',
   'sensitive-words': 'global',
   ssrf: 'global',
   'token-limits': 'global',
@@ -147,6 +149,15 @@ const MODELS_SECTIONS = [
             }}
           />
         </SettingsStackRow>
+        <GroupIqSettingsSection
+          defaultValues={{
+            gatewayAddress:
+              settings['monitor_setting.group_iq_gateway_address'],
+            retentionDays: String(
+              settings['monitor_setting.group_iq_retention_days']
+            ),
+          }}
+        />
         <SettingsStackRow>
           <GrokSettingsCard
             defaultValues={{

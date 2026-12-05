@@ -228,6 +228,8 @@ type RelayInfo struct {
 	requestInferredToolKey string
 	// PerformanceOutputTokens is captured by settlement and sampled once at
 	// the request boundary, independently of billing success or failure.
+	PerformanceInputTokens       int64
+	PerformanceCacheReadTokens   int64
 	PerformanceOutputTokens      int64
 	PerformanceBusinessRejection bool
 

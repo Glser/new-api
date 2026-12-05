@@ -265,6 +265,11 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"PUT /api/prefill_group/":       accessTokenScopeRule("group:write"),
 	"DELETE /api/prefill_group/:id": accessTokenScopeRule("group:write"),
 
+	// router/group-iq-router.go: the board is readable by every signed-in user
+	// and narrows itself to the groups that user may use.
+	"GET /api/group-iq/board":          accessTokenScopeRule("profile:read"),
+	"GET /api/group-iq/board/:id/runs": accessTokenScopeRule("profile:read"),
+
 	// router/api-router.go: /api/mj, /api/task
 	"GET /api/mj/self":                 accessTokenScopeRule("usage:read"),
 	"GET /api/mj/":                     accessTokenScopeRule("log:read"),

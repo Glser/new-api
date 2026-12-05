@@ -158,9 +158,8 @@ function ModelBadgeContent(props: ModelBadgeProps) {
     >
       <span
         className={cn(
-          'flex items-center',
-          isMd ? 'gap-2' : 'gap-1.5',
-          props.wrapText ? 'max-w-full min-w-0' : 'max-w-none'
+          'flex max-w-full min-w-0 items-center',
+          isMd ? 'gap-2' : 'gap-1.5'
         )}
       >
         {provider && (
@@ -181,7 +180,7 @@ function ModelBadgeContent(props: ModelBadgeProps) {
             'leading-none',
             props.wrapText
               ? 'line-clamp-2 [overflow-wrap:anywhere]'
-              : '-translate-y-px whitespace-nowrap'
+              : '-translate-y-px truncate'
           )}
         >
           {props.modelName}
@@ -219,7 +218,7 @@ export function ModelBadge(props: ModelBadgeProps) {
     <Popover>
       <PopoverTrigger
         render={
-          <button type='button' className='inline-flex items-center gap-1' />
+          <button type='button' className='inline-flex max-w-full min-w-0 items-center gap-1' />
         }
       >
         <ModelBadgeContent {...props} />

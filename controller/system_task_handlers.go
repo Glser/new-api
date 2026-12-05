@@ -12,16 +12,17 @@ import (
 )
 
 // RegisterScheduledSystemTasks wires the periodic channel test, balance update,
-// upstream model update, async task polling (Midjourney / Suno / video) and
-// task history cleanup jobs into the system task framework so a DB lease
-// dedups execution across multiple master instances and each run is recorded
-// as one task row. Call this before service.StartSystemTaskRunner.
+// upstream model update, async task polling (Midjourney / Suno / video), group
+// reasoning check and task history cleanup jobs into the system task framework
+// so a DB lease dedups execution across multiple master instances and each run
+// is recorded as one task row. Call this before service.StartSystemTaskRunner.
 func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(channelTestHandler{})
 	service.RegisterSystemTaskHandler(channelBalanceHandler{})
 	service.RegisterSystemTaskHandler(modelUpdateHandler{})
 	service.RegisterSystemTaskHandler(midjourneyPollHandler{})
 	service.RegisterSystemTaskHandler(asyncTaskPollHandler{})
+	service.RegisterSystemTaskHandler(groupIQHandler{})
 	service.RegisterSystemTaskHandler(systemTaskCleanupHandler{})
 }
 
@@ -44,7 +45,12 @@ func (systemTaskCleanupHandler) Run(ctx context.Context, task *model.SystemTask,
 	if err != nil {
 		status = model.SystemTaskStatusFailed
 	}
-	finishSystemTaskHandler(task, runnerID, status, map[string]int64{"deleted_count": deleted}, err)
+	groupIQDays := max(operation_setting.GetMonitorSetting().GroupIQRetentionDays, operation_setting.MinGroupIQRetentionDays)
+	groupIQDeleted, groupIQErr := model.DeleteGroupIQRunsOlderThan(common.GetTimestamp() - int64(groupIQDays)*24*60*60)
+	if groupIQErr != nil && err == nil {
+		err = groupIQErr
+	}
+	finishSystemTaskHandler(task, runnerID, status, map[string]int64{"deleted_count": deleted, "group_iq_deleted_count": groupIQDeleted}, err)
 }
 
 // channelTestHandler runs the scheduled "test all channels" job. Enablement and
