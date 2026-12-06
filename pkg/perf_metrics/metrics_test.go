@@ -291,24 +291,30 @@ func TestPerformanceAggregationAndFlush(t *testing.T) {
 			assert.Equal(t, 98.04, combined.Summary.SuccessRate)
 			assert.Equal(t, 99.01, combined.Models[0].SuccessRate)
 
-			t.Run("group rates weight all models and include unflushed samples", func(t *testing.T) {
-				group := "rates"
-				require.NoError(t, model.UpsertPerfMetric(&model.PerfMetric{ModelName: "one", Group: group, BucketTs: hour, RequestCount: 3, SuccessCount: 2, InputTokens: 100, CacheReadTokens: 70}))
-				bucket := &atomicBucket{}
-				bucket.add(Sample{Success: true, InputTokens: 300, CacheReadTokens: 30})
-				key := bucketKey{model: "two", group: group, bucketTs: hour}
-				hotBuckets.Store(key, bucket)
-				t.Cleanup(func() { hotBuckets.Delete(key) })
-				for attempt := 0; attempt < 2; attempt++ {
-					rates, err := QueryGroupRates([]string{group, "empty"}, 24)
+			t.Run("rolling hour and positive cache reads", func(t *testing.T) {
+				require.NoError(t, db.AutoMigrate(&model.GroupPerfSecond{}))
+				group := "rolling-test"
+				for _, sample := range []Sample{
+					{Group: group, Success: true, InputTokens: 1000, CacheReadTokens: 0},
+					{Group: group, Success: true, InputTokens: 200, CacheReadTokens: 50},
+					{Group: group, Success: false, InputTokens: 300, CacheReadTokens: 100},
+					{Group: "no-hits", Success: true, InputTokens: 500},
+				} {
+					recordGroupRate(sample)
+				}
+				FlushGroupRates()
+				end := time.Now().Unix()
+				boundary := model.GroupPerfSecond{Writer: "boundary", Group: group, BucketTs: end - 3600, RequestCount: 100, SuccessCount: 100}
+				included := model.GroupPerfSecond{Writer: "boundary", Group: group, BucketTs: end - 3599, RequestCount: 1, SuccessCount: 1, HitInputTokens: 100, CacheReadTokens: 10}
+				for range 2 {
+					require.NoError(t, model.SaveGroupPerfSeconds([]model.GroupPerfSecond{boundary, included}))
+					rates, err := queryGroupRatesAt([]string{group, "no-hits", "empty"}, time.Unix(end, 0))
 					require.NoError(t, err)
 					require.Equal(t, 75.0, *rates[group].Availability)
-					require.Equal(t, 25.0, *rates[group].CacheHitRate)
+					require.Equal(t, 20.0, *rates[group].CacheHitRate)
+					require.Nil(t, rates["no-hits"].CacheHitRate)
+					require.Equal(t, 100.0, *rates["no-hits"].Availability)
 					require.Equal(t, GroupRates{}, rates["empty"])
-					require.NotContains(t, rates, "inactive")
-					if attempt == 0 {
-						flushCompletedBuckets()
-					}
 				}
 			})
 			t.Run("recent models are summarized over their status sample hours", func(t *testing.T) {

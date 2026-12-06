@@ -1,6 +1,8 @@
 package model
 
 import (
+	"time"
+
 	"github.com/QuantumNous/new-api/common"
 
 	"gorm.io/gorm"
@@ -72,6 +74,8 @@ type GroupIQTarget struct {
 	ModelName        string   `json:"model_name" gorm:"type:varchar(255);index:idx_group_iq_target_group_name,unique"`
 	Effort           string   `json:"effort" gorm:"type:varchar(32)"`
 	IntervalMinutes  int      `json:"interval_minutes"`
+	QuietStart       string   `json:"quiet_start" gorm:"size:5;not null;default:02:00"`
+	QuietEnd         string   `json:"quiet_end" gorm:"size:5;not null;default:08:00"`
 	Runs             int      `json:"runs"`
 	ProviderEndpoint string   `json:"provider_endpoint" gorm:"type:varchar(255)"`
 	// Provider is the detection service that runs the check, one of the
@@ -193,7 +197,7 @@ func (target *GroupIQTarget) Insert() error {
 }
 
 func (target *GroupIQTarget) Update() error {
-	return DB.Model(target).Select("group", "icon", "vendor_id", "provider_model_id", "model_name", "effort", "interval_minutes", "runs",
+	return DB.Model(target).Select("group", "icon", "vendor_id", "provider_model_id", "model_name", "effort", "interval_minutes", "quiet_start", "quiet_end", "runs",
 		"provider_endpoint", "provider", "scope", "enabled").Updates(target).Error
 }
 
@@ -209,10 +213,14 @@ func (target *GroupIQTarget) Delete() error {
 // MarkGroupIQTargetRunStart stamps a target as being checked. It records the
 // start time, so the target is not picked again until one interval has passed
 // since this check began, however long the check takes.
-func MarkGroupIQTargetRunStart(targetId int) error {
+func MarkGroupIQTargetRunStart(targetId int, manual bool) (bool, error) {
 	now := common.GetTimestamp()
-	return DB.Model(&GroupIQTarget{}).Where("id = ?", targetId).
-		Updates(map[string]any{"last_run_at": now, "last_run_status": GroupIQRunStatusRunning, "updated_at": now}).Error
+	query := DB.Model(&GroupIQTarget{})
+	if !manual {
+		query = dueGroupIQTargets(now)
+	}
+	result := query.Where("id = ?", targetId).Updates(map[string]any{"last_run_at": now, "last_run_status": GroupIQRunStatusRunning, "updated_at": now})
+	return result.RowsAffected > 0, result.Error
 }
 
 // MarkGroupIQTargetRunEnd records how the check of a target ended. A failed
@@ -291,8 +299,15 @@ func DeleteGroupIQRunsOlderThan(cutoff int64) (int64, error) {
 // dueGroupIQTargets is the query behind both due-target lookups: an enabled
 // target is due once its interval has elapsed since its last run. A target with
 // no run yet is due.
+var groupIQBeijingTime = time.FixedZone("UTC+8", 8*60*60)
+
 func dueGroupIQTargets(now int64) *gorm.DB {
-	return DB.Where("enabled = ? AND last_run_at + interval_minutes * 60 <= ?", true, now)
+	clock := time.Unix(now, 0).In(groupIQBeijingTime).Format("15:04")
+	// Canonical HH:MM values sort in clock order. Equal endpoints disable quiet hours.
+	return DB.Model(&GroupIQTarget{}).Where("enabled = ? AND last_run_at + interval_minutes * 60 <= ?", true, now).
+		Where(`quiet_start = quiet_end OR
+   (quiet_start < quiet_end AND (? < quiet_start OR ? >= quiet_end)) OR
+   (quiet_start > quiet_end AND ? >= quiet_end AND ? < quiet_start)`, clock, clock, clock, clock)
 }
 
 func DueGroupIQTargets(now int64) ([]*GroupIQTarget, error) {

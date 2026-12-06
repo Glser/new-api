@@ -177,10 +177,10 @@ function ModelBadgeContent(props: ModelBadgeProps) {
         )}
         <span
           className={cn(
-            'leading-none',
+            'leading-snug',
             props.wrapText
               ? 'line-clamp-2 [overflow-wrap:anywhere]'
-              : '-translate-y-px truncate'
+              : 'truncate'
           )}
         >
           {props.modelName}

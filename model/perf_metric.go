@@ -52,23 +52,45 @@ func UpsertPerfMetric(metric *PerfMetric) error {
 	}).Create(metric).Error
 }
 
+// GroupPerfSecond stores one process's channel-status counters for a group
+// and completion second. Per-writer absolute totals make a flush retry idempotent.
+type GroupPerfSecond struct {
+	BucketTs        int64  `gorm:"primaryKey;autoIncrement:false"`
+	Group           string `gorm:"primaryKey;size:64"`
+	Writer          string `gorm:"primaryKey;size:36"`
+	RequestCount    int64
+	SuccessCount    int64
+	HitInputTokens  int64
+	CacheReadTokens int64
+}
+
+func SaveGroupPerfSeconds(rows []GroupPerfSecond) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	return DB.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "bucket_ts"}, {Name: "group"}, {Name: "writer"}},
+		DoUpdates: clause.AssignmentColumns([]string{"request_count", "success_count", "hit_input_tokens", "cache_read_tokens"}),
+	}).CreateInBatches(rows, 100).Error
+}
+
 type GroupPerfTotals struct {
 	Group           string
 	RequestCount    int64
 	SuccessCount    int64
-	InputTokens     int64
+	HitInputTokens  int64
 	CacheReadTokens int64
 }
 
-func GetGroupPerfTotals(groups []string, startTs, endTs int64) ([]GroupPerfTotals, error) {
+func GetGroupPerfTotals(groups []string, startExclusive, endInclusive int64) ([]GroupPerfTotals, error) {
 	if len(groups) == 0 {
 		return nil, nil
 	}
 	var rows []GroupPerfTotals
 	groupColumn := clause.Column{Name: "group"}
-	err := DB.Model(&PerfMetric{}).
-		Select("?, SUM(request_count) AS request_count, SUM(success_count) AS success_count, SUM(input_tokens) AS input_tokens, SUM(cache_read_tokens) AS cache_read_tokens", groupColumn).
-		Where("? IN ? AND bucket_ts BETWEEN ? AND ?", groupColumn, groups, startTs, endTs).
+	err := DB.Model(&GroupPerfSecond{}).
+		Select("?, SUM(request_count) AS request_count, SUM(success_count) AS success_count, SUM(hit_input_tokens) AS hit_input_tokens, SUM(cache_read_tokens) AS cache_read_tokens", groupColumn).
+		Where("? IN ? AND bucket_ts > ? AND bucket_ts <= ?", groupColumn, groups, startExclusive, endInclusive).
 		Group("group").Scan(&rows).Error
 	return rows, err
 }

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -44,6 +45,8 @@ type groupIQTargetRequest struct {
 	Effort           string  `json:"effort"`
 	Runs             int     `json:"runs"`
 	IntervalMinutes  int     `json:"interval_minutes"`
+	QuietStart       *string `json:"quiet_start"`
+	QuietEnd         *string `json:"quiet_end"`
 	ProviderEndpoint string  `json:"provider_endpoint"`
 }
 
@@ -69,6 +72,15 @@ func groupIQProviderScopeOffered(provider, scope string) bool {
 // after the target was created, and the target must stay editable to be paused
 // or removed.
 func validateGroupIQTarget(request *groupIQTargetRequest, previousGroup string) error {
+	for _, clock := range []*string{request.QuietStart, request.QuietEnd} {
+		if clock == nil {
+			continue
+		}
+		parsed, err := time.Parse("15:04", *clock)
+		if err != nil || parsed.Format("15:04") != *clock {
+			return common.NewMessage("Enter a time in HH:MM format")
+		}
+	}
 	request.Group = strings.TrimSpace(request.Group)
 	request.ModelName = strings.TrimSpace(request.ModelName)
 	if request.Group == "" {
@@ -146,7 +158,7 @@ func GetGroupIQBoard(c *gin.Context) {
 	for _, target := range visible {
 		groups = append(groups, target.Group)
 	}
-	rates, err := perfmetrics.QueryGroupRates(groups, 24)
+	rates, err := perfmetrics.QueryGroupRates(groups)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -325,6 +337,12 @@ func applyGroupIQTargetRequest(target *model.GroupIQTarget, request *groupIQTarg
 	}
 	target.Effort = request.Effort
 	target.Runs = request.Runs
+	if request.QuietStart != nil {
+		target.QuietStart = *request.QuietStart
+	}
+	if request.QuietEnd != nil {
+		target.QuietEnd = *request.QuietEnd
+	}
 	target.IntervalMinutes = request.IntervalMinutes
 }
 

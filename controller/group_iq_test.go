@@ -128,7 +128,7 @@ func setupGroupIQTest(t *testing.T) *gorm.DB {
 			_ = sqlDB.Close()
 		}
 	})
-	require.NoError(t, db.AutoMigrate(&model.Token{}, &model.User{}, &model.Vendor{}, &model.GroupIQTarget{}, &model.GroupIQRun{}, &model.PerfMetric{}))
+	require.NoError(t, db.AutoMigrate(&model.Token{}, &model.User{}, &model.Vendor{}, &model.GroupIQTarget{}, &model.GroupIQRun{}, &model.PerfMetric{}, &model.GroupPerfSecond{}))
 	require.NoError(t, db.Create(&model.User{Id: 1, Username: "root", Role: common.RoleRootUser, Status: common.UserStatusEnabled, Group: "default"}).Error)
 	return db
 }
@@ -422,6 +422,7 @@ func TestGroupIqTargetsDueOnlyAfterOwnInterval(t *testing.T) {
 	never := &model.GroupIQTarget{Group: "c", ProviderModelID: "m", ModelName: "c", Effort: "high", Runs: 1, IntervalMinutes: 10, ProviderEndpoint: "https://p.invalid", Enabled: true}
 	paused := &model.GroupIQTarget{Group: "d", ProviderModelID: "m", ModelName: "d", Effort: "high", Runs: 1, IntervalMinutes: 10, ProviderEndpoint: "https://p.invalid", Enabled: false}
 	for _, target := range []*model.GroupIQTarget{early, recent, never, paused} {
+		target.QuietStart, target.QuietEnd = "00:00", "00:00"
 		require.NoError(t, db.Create(target).Error)
 	}
 
@@ -438,7 +439,9 @@ func TestGroupIqTargetsDueOnlyAfterOwnInterval(t *testing.T) {
 	assert.True(t, dueNow)
 
 	// Stamping a run start moves a target out of the due set for one interval.
-	require.NoError(t, model.MarkGroupIQTargetRunStart(never.Id))
+	started, err := model.MarkGroupIQTargetRunStart(never.Id, false)
+	require.NoError(t, err)
+	require.True(t, started)
 	due, err = model.DueGroupIQTargets(now)
 	require.NoError(t, err)
 	assert.Len(t, due, 1)
@@ -447,7 +450,8 @@ func TestGroupIqTargetsDueOnlyAfterOwnInterval(t *testing.T) {
 	// The scheduler only wakes the handler while something is due, so an idle
 	// board creates no task rows.
 	for _, id := range []int{early.Id, never.Id} {
-		require.NoError(t, model.MarkGroupIQTargetRunStart(id))
+		_, err := model.MarkGroupIQTargetRunStart(id, true)
+		require.NoError(t, err)
 	}
 	dueNow, err = model.HasDueGroupIQTargets(now)
 	require.NoError(t, err)
@@ -544,13 +548,11 @@ func TestGroupIQBoardHidesGroupsAUserCannotUse(t *testing.T) {
 
 	// The same model has different traffic in each group. Cards must show the
 	// rates for their own group even when both targets are visible together.
-	hour := time.Now().Truncate(time.Hour).Unix()
-	for _, sample := range []model.PerfMetric{
-		{ModelName: "m", Group: "default", BucketTs: hour, RequestCount: 10, SuccessCount: 9, InputTokens: 100, CacheReadTokens: 80},
-		{ModelName: "m", Group: "vip", BucketTs: hour, RequestCount: 10, SuccessCount: 4, InputTokens: 100, CacheReadTokens: 20},
-	} {
-		require.NoError(t, model.UpsertPerfMetric(&sample))
-	}
+	second := time.Now().Unix() - 1
+	require.NoError(t, model.SaveGroupPerfSeconds([]model.GroupPerfSecond{
+		{Group: "default", Writer: "test", BucketTs: second, RequestCount: 10, SuccessCount: 9, HitInputTokens: 100, CacheReadTokens: 80},
+		{Group: "vip", Writer: "test", BucketTs: second, RequestCount: 10, SuccessCount: 4, HitInputTokens: 100, CacheReadTokens: 20},
+	}))
 
 	router := gin.New()
 	router.GET("/board", func(c *gin.Context) {
@@ -678,6 +680,34 @@ func TestGroupIQBoardReturnsRecentHistoryPerTarget(t *testing.T) {
 // The configuration form reads the options by key. A provider whose entry is
 // missing a field the form needs could not be picked, so no target could ever
 // be added for it.
+func TestGroupIQQuietHours(t *testing.T) {
+	db := setupGroupIQTest(t)
+	target := model.GroupIQTarget{Group: "vip", ModelName: "m", Enabled: true}
+	require.NoError(t, db.Create(&target).Error)
+	assert.Equal(t, "02:00", target.QuietStart)
+	assert.Equal(t, "08:00", target.QuietEnd)
+	for _, tc := range []struct {
+		start, end, utc string
+		allowed         bool
+	}{
+		{"02:00", "08:00", "17:59", true}, {"02:00", "08:00", "18:00", false},
+		{"02:00", "08:00", "23:59", false}, {"02:00", "08:00", "00:00", true},
+		{"23:45", "06:15", "15:45", false}, {"23:45", "06:15", "22:14", false},
+		{"23:45", "06:15", "22:15", true}, {"00:00", "00:00", "18:15", true},
+	} {
+		target.QuietStart, target.QuietEnd = tc.start, tc.end
+		require.NoError(t, target.Update())
+		now, err := time.Parse("2006-01-02 15:04", "2026-12-05 "+tc.utc)
+		require.NoError(t, err)
+		due, err := model.HasDueGroupIQTargets(now.Unix())
+		require.NoError(t, err)
+		assert.Equal(t, tc.allowed, due, tc)
+	}
+	started, err := model.MarkGroupIQTargetRunStart(target.Id, true)
+	require.NoError(t, err)
+	require.True(t, started)
+}
+
 func TestGroupIQTargetsAllowDifferentCustomModelsWithinAGroup(t *testing.T) {
 	setupGroupIQTest(t)
 	for _, name := range []string{"custom-a", "custom-b"} {

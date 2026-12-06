@@ -543,6 +543,36 @@ export function GroupIqTargetDialog(props: GroupIqTargetDialogProps) {
               )}
             />
           </div>
+          <fieldset className='space-y-2'>
+            <legend className='text-sm font-medium'>
+              {t('Scheduled check quiet hours (Beijing time)')}
+            </legend>
+            <div className='grid grid-cols-2 gap-3'>
+              {(['quiet_start', 'quiet_end'] as const).map((name) => (
+                <FormField
+                  key={name}
+                  control={form.control}
+                  name={name}
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        {name === 'quiet_start'
+                          ? t('Pause at')
+                          : t('Resume at')}
+                      </FormLabel>
+                      <FormControl>
+                        <Input type='time' step={60} {...field} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              ))}
+            </div>
+            <p className='text-muted-foreground text-xs'>
+              {t('Use the same time for both to allow checks all day.')}
+            </p>
+          </fieldset>
         </form>
       </Form>
     </Dialog>

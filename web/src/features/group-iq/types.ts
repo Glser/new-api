@@ -45,6 +45,8 @@ export type GroupIqTarget = {
   effort: string
   /** Attempts per check; 0 for a service that decides the attempts itself. */
   runs: number
+  quiet_start: string
+  quiet_end: string
   interval_minutes: number
   /** The address of the detection service. */
   provider_endpoint: string
@@ -157,6 +159,8 @@ export type GroupIqTargetInput = {
   model_name: string
   effort: string
   runs: number
+  quiet_start: string
+  quiet_end: string
   interval_minutes: number
   provider_endpoint: string
 }

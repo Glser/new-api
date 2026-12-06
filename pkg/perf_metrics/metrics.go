@@ -31,6 +31,7 @@ const recentSuccessHistoryHours = 7 * 24
 
 func Init() {
 	go flushLoop()
+	go flushGroupRatesLoop()
 }
 
 // RecordRelayResult samples one finished relay exactly once, at the request
@@ -136,6 +137,7 @@ func Record(sample Sample) {
 		sample.LatencyMs = 0
 	}
 
+	recordGroupRate(sample)
 	key := bucketKey{
 		model:    sample.Model,
 		group:    sample.Group,
@@ -157,55 +159,6 @@ func queryWindow(now time.Time, hours int) (int64, int64) {
 	hours = min(hours, 24*30)
 	endTs := now.Unix()
 	return endTs - endTs%3600 - int64(hours-1)*3600, endTs
-}
-
-// QueryGroupRates combines all models in each visible group, including unflushed local traffic.
-func QueryGroupRates(groups []string, hours int) (map[string]GroupRates, error) {
-	start, end := queryWindow(time.Now(), hours)
-	rows, err := model.GetGroupPerfTotals(groups, start, end)
-	if err != nil {
-		return nil, err
-	}
-	totals := make(map[string]model.GroupPerfTotals, len(groups))
-	for _, group := range groups {
-		totals[group] = model.GroupPerfTotals{}
-	}
-	for _, row := range rows {
-		totals[row.Group] = row
-	}
-	hotBuckets.Range(func(key, value any) bool {
-		k := key.(bucketKey)
-		total, visible := totals[k.group]
-		if !visible || k.bucketTs < start || k.bucketTs > end {
-			return true
-		}
-		c := value.(*atomicBucket).snapshot()
-		total.RequestCount += c.requestCount
-		total.SuccessCount += c.successCount
-		total.InputTokens += c.inputTokens
-		total.CacheReadTokens += c.cacheReadTokens
-		totals[k.group] = total
-		return true
-	})
-	rates := make(map[string]GroupRates, len(totals))
-	for group, total := range totals {
-		var rate GroupRates
-		if total.RequestCount > 0 {
-			value := float64(total.SuccessCount) * 100 / float64(total.RequestCount)
-			rate.Availability = &value
-		}
-		if total.InputTokens > 0 {
-			value := float64(total.CacheReadTokens) * 100 / float64(total.InputTokens)
-			rate.CacheHitRate = &value
-		}
-		rates[group] = rate
-	}
-	return rates, nil
-}
-
-type GroupRates struct {
-	Availability *float64
-	CacheHitRate *float64
 }
 
 func Query(params QueryParams) (QueryResult, error) {

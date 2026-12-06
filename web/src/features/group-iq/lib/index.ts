@@ -313,6 +313,8 @@ export function defaultTargetInput(
     icon: '',
     provider,
     scope,
+    quiet_start: '02:00',
+    quiet_end: '08:00',
     interval_minutes: 60,
     ...providerFormDefaults(options, provider),
   }
@@ -329,6 +331,8 @@ export function targetToInput(target: GroupIqTarget): GroupIqTargetInput {
     model_name: target.model_name,
     effort: target.effort,
     runs: target.runs,
+    quiet_start: target.quiet_start ?? '02:00',
+    quiet_end: target.quiet_end ?? '08:00',
     interval_minutes: target.interval_minutes,
     provider_endpoint: target.provider_endpoint,
   }
@@ -349,6 +353,9 @@ export function createTargetSchema(
   t: (key: string, params?: Record<string, unknown>) => string,
   options: GroupIqOptions | undefined
 ) {
+  const clock = z
+    .string()
+    .regex(/^([01]\d|2[0-3]):[0-5]\d$/, t('Enter a time in HH:MM format'))
   const minInterval = options?.min_interval ?? 10
   const maxInterval = options?.max_interval ?? 43200
   const intervalMessage = t(
@@ -367,6 +374,8 @@ export function createTargetSchema(
       model_name: z.string().trim(),
       effort: z.string(),
       runs: z.coerce.number().int(),
+      quiet_start: clock,
+      quiet_end: clock,
       interval_minutes: z.coerce
         .number()
         .int(t('Enter a whole number'))

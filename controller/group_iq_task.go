@@ -167,9 +167,14 @@ func runGroupIQPass(ctx context.Context, payload groupIQTaskPayload, manualKey s
 // interval does not check it twice. A typed-in key, when given, is used for
 // this check alone; the run records only that one was used.
 func checkGroupIQTarget(ctx context.Context, target *model.GroupIQTarget, manual bool, manualKey string) string {
-	if err := model.MarkGroupIQTargetRunStart(target.Id); err != nil {
+	started, err := model.MarkGroupIQTargetRunStart(target.Id, manual)
+	if err != nil {
 		return model.GroupIQRunStatusFailed
 	}
+	if !started {
+		return "skipped"
+	}
+
 	credential := service.GroupIQCredential{Issued: true}
 	if manualKey != "" {
 		credential = service.GroupIQCredential{Key: manualKey}
