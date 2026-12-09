@@ -47,6 +47,9 @@ export function GroupIqMetrics(props: {
   run?: GroupIqRun
 }) {
   const { t } = useTranslation()
+  // Pausing only stops the IQ test. The cache and availability figures come
+  // from the group's own traffic, so they read the same on a paused card, and
+  // the test keeps showing what the latest check found.
   return (
     <dl className='grid grid-cols-3 gap-2'>
       <MetricTile

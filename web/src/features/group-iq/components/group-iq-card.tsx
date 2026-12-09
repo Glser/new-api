@@ -24,25 +24,22 @@ import { Card } from '@/components/ui/card'
 import { Separator } from '@/components/ui/separator'
 import { TooltipHint } from '@/components/ui/tooltip'
 import { PriceDiscountHint } from '@/features/pricing/components/price-discount'
-import { formatPriceRatio, getPriceDiscount } from '@/features/pricing/lib/usd-price'
-import { getLobeIcon } from '@/lib/lobe-icon'
-import { cn } from '@/lib/utils'
-
 import {
-  scopeOf,
-  verdict,
-  verdictLabel,
-  type GroupIqVerdict,
-} from '../lib'
+  formatPriceRatio,
+  getPriceDiscount,
+} from '@/features/pricing/lib/usd-price'
+import { getLobeIcon } from '@/lib/lobe-icon'
+
+import { healthLabel, healthOf, scopeOf, type GroupIqHealth } from '../lib'
 import type { GroupIqBoardRow } from '../types'
 import { GroupIqHistoryStrip } from './group-iq-history-strip'
 import { GroupIqMetrics } from './group-iq-metrics'
 
-const verdictVariant: Record<GroupIqVerdict, StatusVariant> = {
-  'clearly-below': 'danger',
-  'slightly-below': 'warning',
-  close: 'success',
-  unknown: 'neutral',
+const healthVariant: Record<GroupIqHealth, StatusVariant> = {
+  healthy: 'success',
+  degraded: 'warning',
+  down: 'danger',
+  'no-data': 'neutral',
 }
 
 function effortLabel(effort: string, t: (key: string) => string): string {
@@ -60,31 +57,18 @@ function effortLabel(effort: string, t: (key: string) => string): string {
   }
 }
 
-/** The state badge of the card's top-right corner. */
+/**
+ * The state badge of the card's top-right corner: how available the group was
+ * over the last hour. Pausing the IQ test says nothing about the group itself,
+ * so a paused card is graded like any other.
+ */
 function GroupIqCardStatus(props: { row: GroupIqBoardRow }) {
   const { t } = useTranslation()
-  const { target, run } = props.row
-  if (!target.enabled) {
-    return <StatusBadge label={t('Paused')} copyable={false} />
-  }
-  if (target.last_run_status === 'running') {
-    return (
-      <StatusBadge
-        label={t('Checking')}
-        variant='warning'
-        pulse
-        copyable={false}
-      />
-    )
-  }
-  if (run?.status === 'failed') {
-    return <StatusBadge label={t('Failed')} variant='danger' copyable={false} />
-  }
-  const result = verdict(run)
+  const health = healthOf(props.row.target.availability)
   return (
     <StatusBadge
-      label={verdictLabel(run, t)}
-      variant={verdictVariant[result]}
+      label={healthLabel(health, t)}
+      variant={healthVariant[health]}
       copyable={false}
     />
   )
@@ -105,18 +89,16 @@ export function GroupIqCard(props: GroupIqCardProps) {
   const icon = target.icon || target.vendor_icon
   const isAudit = scopeOf(target) === 'audit'
   const usdOfficial = target.price_currency === 'USD'
-  const discount = target.group_ratio == null
-    ? undefined
-    : getPriceDiscount(target.group_ratio, usdOfficial)
+  const discount =
+    target.group_ratio == null
+      ? undefined
+      : getPriceDiscount(target.group_ratio, usdOfficial)
 
   return (
     <Card
       size='sm'
       data-slot='group-iq-card'
-      className={cn(
-        'min-w-0 gap-3 ring-foreground/10',
-        !target.enabled && 'opacity-80'
-      )}
+      className='ring-foreground/10 min-w-0 gap-3'
     >
       {/* What is checked, and how it stands */}
       <div className='flex items-start gap-3 px-4 pt-1'>
@@ -137,9 +119,16 @@ export function GroupIqCard(props: GroupIqCardProps) {
             </span>
           </TooltipHint>
           {discount && (
-            <PriceDiscountHint groupRatio={discount.groupRatio} usdOfficial={usdOfficial}>
-              <span tabIndex={0} className='text-muted-foreground mt-1 block w-fit cursor-help text-xs tabular-nums'>
-                {t('Channel discount')} x{formatPriceRatio(discount.effectiveRatio)}
+            <PriceDiscountHint
+              groupRatio={discount.groupRatio}
+              usdOfficial={usdOfficial}
+            >
+              <span
+                tabIndex={0}
+                className='text-muted-foreground mt-1 block w-fit cursor-help text-xs tabular-nums'
+              >
+                {t('Channel discount')} x
+                {formatPriceRatio(discount.effectiveRatio)}
               </span>
             </PriceDiscountHint>
           )}
@@ -157,7 +146,7 @@ export function GroupIqCard(props: GroupIqCardProps) {
       </div>
 
       {target.group_description && (
-        <p className='text-muted-foreground ps-5.5 pe-4 text-sm leading-5 whitespace-pre-line wrap-anywhere'>
+        <p className='text-muted-foreground ps-5.5 pe-4 text-sm leading-5 wrap-anywhere whitespace-pre-line'>
           {t(target.group_description)}
         </p>
       )}
@@ -177,7 +166,9 @@ export function GroupIqCard(props: GroupIqCardProps) {
         <div className='text-muted-foreground flex min-w-0 items-center gap-1.5 text-xs'>
           <Info className='size-3.5 shrink-0' aria-hidden='true' />
           <span className='truncate'>
-            {t('Provider check every {{minutes}} min', { minutes: target.interval_minutes })}
+            {t('Provider check every {{minutes}} min', {
+              minutes: target.interval_minutes,
+            })}
           </span>
         </div>
         <div className='flex shrink-0 items-center gap-1.5'>

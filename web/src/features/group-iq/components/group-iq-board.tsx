@@ -37,8 +37,10 @@ type GroupIqBoardProps = {
   emptyState?: ReactNode
 }
 
+// items-start keeps every card at its own height, so opening the run details
+// of one card does not stretch the other cards in its row.
 const CARD_GRID_CLASSNAME =
-  'grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(min(100%,24rem),1fr))]'
+  'grid items-start gap-4 [grid-template-columns:repeat(auto-fill,minmax(min(100%,24rem),1fr))]'
 
 /** The board as a grid of cards, one per checked group. */
 export function GroupIqBoard(props: GroupIqBoardProps) {

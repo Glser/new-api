@@ -2550,7 +2550,7 @@
     "header. Anthropic-formatted endpoints accept the": " 请求头。Anthropic 格式的端点也接受",
     "Headers and body must be JSON objects.": "请求头和请求体必须是 JSON 对象。",
     "Health": "健康",
-    "Healthy": "正常",
+    "Healthy": "状态良好",
     "Help": "帮助",
     "hero_agent_chatgpt_desc": "OpenAI 官方编程智能体，终端与云端任务一站调度",
     "hero_agent_claude_code_desc": "Anthropic 终端编程智能体，长上下文推理与自动重构",
@@ -6138,6 +6138,8 @@
     "Zhipu GLM": "智谱GLM",
     "Zhipu V4": "智谱 V4",
     "Zoom": "缩放",
-    "Ztest (ztest.ai)": "真测 (ztest.ai)"
+    "Ztest (ztest.ai)": "真测 (ztest.ai)",
+    "Degraded": "状态一般",
+    "Down": "状态异常"
   }
 }

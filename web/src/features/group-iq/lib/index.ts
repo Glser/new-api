@@ -189,7 +189,39 @@ export function providerLabel(
   }
 }
 
-/** The state badge of a card: what the latest check says about the group. */
+// The same bands as the performance page's success rate, so "healthy" means
+// the same availability everywhere in the console.
+const availabilityHealthyMin = 90
+const availabilityDegradedMin = 70
+
+/** How the group's availability over the last hour stands. */
+export type GroupIqHealth = 'healthy' | 'degraded' | 'down' | 'no-data'
+
+/** Grade a group's availability. `undefined` means the group had no measured request. */
+export function healthOf(availability?: number): GroupIqHealth {
+  if (availability == null || !Number.isFinite(availability)) {
+    return 'no-data'
+  }
+  if (availability >= availabilityHealthyMin) return 'healthy'
+  if (availability >= availabilityDegradedMin) return 'degraded'
+  return 'down'
+}
+
+/** The state badge of a card: how available the group was over the last hour. */
+export function healthLabel(health: GroupIqHealth, t: Translate): string {
+  switch (health) {
+    case 'healthy':
+      return t('Healthy')
+    case 'degraded':
+      return t('Degraded')
+    case 'down':
+      return t('Down')
+    default:
+      return t('No data')
+  }
+}
+
+/** The state badge of a check: what the latest check says about the group's reasoning. */
 export function verdictLabel(
   run: GroupIqRun | undefined,
   t: Translate
