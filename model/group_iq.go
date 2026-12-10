@@ -18,17 +18,22 @@ const (
 // so the service is part of a target, not a setting: two targets can be
 // checked by two different services at the same time.
 const (
-	// GroupIQProviderZtest is ztest.ai. It compares a group with its own
-	// baseline for the official model.
+	// GroupIQProviderZtest is ztest.ai, a retired detection service. New
+	// targets cannot name it; rows that still do are read by
+	// GroupIQProviderName as chanshui, and editing such a row moves it over.
 	GroupIQProviderZtest = "ztest"
 	// GroupIQProviderChanshui is chanshui.dev. It scores a group on a fixed
 	// reasoning paper, or audits it as a whole.
 	GroupIQProviderChanshui = "chanshui"
+	// GroupIQProviderManxue is manxue.ai. Its pelican-ride check has a model
+	// draw a single-file HTML animation and classifies the source as normal,
+	// degraded or unknown.
+	GroupIQProviderManxue = "manxue"
 )
 
 // GroupIQProviders lists the detection services a target can use, in the order
 // the console offers them. The first is what a new target starts with.
-var GroupIQProviders = []string{GroupIQProviderChanshui, GroupIQProviderZtest}
+var GroupIQProviders = []string{GroupIQProviderChanshui, GroupIQProviderManxue}
 
 // IsGroupIQProvider reports whether name is a detection service a target can be
 // checked by.
@@ -42,7 +47,7 @@ func IsGroupIQProvider(name string) bool {
 }
 
 // What a detection service is asked to measure. Not every service offers both:
-// ztest measures reasoning only, chanshui offers both.
+// chanshui offers reasoning and the whole audit.
 const (
 	// GroupIQScopeReasoning is the reasoning test alone.
 	GroupIQScopeReasoning = "reasoning"
@@ -82,7 +87,15 @@ type GroupIQTarget struct {
 	// GroupIQProvider values.
 	Provider string `json:"provider" gorm:"type:varchar(32);default:''"`
 	// Scope is what the service measures, one of the GroupIQScope values.
-	Scope         string `json:"scope" gorm:"type:varchar(32);default:''"`
+	Scope string `json:"scope" gorm:"type:varchar(32);default:''"`
+	// SortOrder is the board position an administrator dragged the card to.
+	// A row saved before the column existed reads as 0 and keeps its id
+	// order; a new target takes max+1 so it lands last, and a reorder
+	// rewrites every listed row.
+	SortOrder int `json:"sort_order" gorm:"default:0"`
+	// RowTag is a free label an administrator gives a target to pin the
+	// cards that share it onto the same board row. Empty reads as untagged.
+	RowTag        string `json:"row_tag" gorm:"type:varchar(32);default:''"`
 	Enabled       bool   `json:"enabled"`
 	LastRunAt     int64  `json:"last_run_at" gorm:"bigint;default:0"`
 	LastRunStatus string `json:"last_run_status" gorm:"type:varchar(32);default:''"`
@@ -91,12 +104,13 @@ type GroupIQTarget struct {
 }
 
 // GroupIQProviderName is the detection service of a target. A row from before
-// the field existed was checked by ztest, the only service there was.
+// the field existed was checked by ztest, which is retired: such a row and one
+// still naming ztest are read as chanshui, the service that replaced it.
 func (target *GroupIQTarget) GroupIQProviderName() string {
-	if IsGroupIQProvider(target.Provider) {
-		return target.Provider
+	if target.Provider == GroupIQProviderManxue {
+		return GroupIQProviderManxue
 	}
-	return GroupIQProviderZtest
+	return GroupIQProviderChanshui
 }
 
 // GroupIQScopeName is what a target's service measures. A row from before the
@@ -180,7 +194,7 @@ func ListGroupIQTargets() ([]*GroupIQTarget, error) {
 	err := DB.Model(&GroupIQTarget{}).
 		Select("group_iq_targets.*, vendors.icon AS vendor_icon").
 		Joins("LEFT JOIN vendors ON vendors.id = group_iq_targets.vendor_id AND vendors.deleted_at IS NULL").
-		Order("group_iq_targets.id asc").Find(&targets).Error
+		Order("group_iq_targets.sort_order asc, group_iq_targets.id asc").Find(&targets).Error
 	return targets, err
 }
 
@@ -193,12 +207,38 @@ func GetGroupIQTargetByID(id int) (*GroupIQTarget, error) {
 }
 
 func (target *GroupIQTarget) Insert() error {
+	if target.SortOrder == 0 {
+		// A new card starts last; an explicit value (a test) is kept as given.
+		var max int
+		if err := DB.Model(&GroupIQTarget{}).Select("COALESCE(MAX(sort_order), 0)").Scan(&max).Error; err != nil {
+			return err
+		}
+		target.SortOrder = max + 1
+	}
 	return DB.Create(target).Error
+}
+
+// ReorderGroupIQTargets rewrites the board order to the given target ids. The
+// caller checks the ids are exactly the existing targets, so every row is
+// named and each lands where its id sits in the list.
+func ReorderGroupIQTargets(ids []int) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return DB.Transaction(func(tx *gorm.DB) error {
+		for index, id := range ids {
+			if err := tx.Model(&GroupIQTarget{}).Where("id = ?", id).
+				Update("sort_order", index+1).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (target *GroupIQTarget) Update() error {
 	return DB.Model(target).Select("group", "icon", "vendor_id", "provider_model_id", "model_name", "effort", "interval_minutes", "quiet_start", "quiet_end", "runs",
-		"provider_endpoint", "provider", "scope", "enabled").Updates(target).Error
+		"provider_endpoint", "provider", "scope", "row_tag", "enabled").Updates(target).Error
 }
 
 func (target *GroupIQTarget) Delete() error {

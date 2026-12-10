@@ -22,7 +22,7 @@ export type GroupIqRunStatus = 'running' | 'succeeded' | 'failed'
 export type GroupIqTrigger = 'scheduled' | 'manual'
 
 /** A detection service a target can be checked by. */
-export type GroupIqProviderName = 'chanshui' | 'ztest'
+export type GroupIqProviderName = 'chanshui' | 'manxue'
 
 /** What a detection service measures: the reasoning test alone, or a whole audit of the group. */
 export type GroupIqScope = 'reasoning' | 'audit'
@@ -38,22 +38,21 @@ export type GroupIqTarget = {
   price_currency?: string
   id: number
   group: string
-  /** The detection service's internal identifier of the model; empty for a service that takes any model name. */
-  provider_model_id: string
   /** The model name the detection service sends to this gateway. */
   model_name: string
-  effort: string
-  /** Attempts per check; 0 for a service that decides the attempts itself. */
-  runs: number
   quiet_start: string
   quiet_end: string
   interval_minutes: number
   /** The address of the detection service. */
   provider_endpoint: string
-  /** The detection service that runs the check. Empty on a target saved before there was more than one; it reads as ztest. */
-  provider: GroupIqProviderName | ''
+  /** The detection service that runs the check. Empty or 'ztest' on a legacy target reads as chanshui. */
+  provider: GroupIqProviderName | 'ztest' | ''
   /** What the service measures. Empty on an older target reads as the reasoning test. */
   scope: GroupIqScope | ''
+  /** The board position an administrator dragged the card to. */
+  sort_order: number
+  /** A free label: cards that share it sit on the same board row. Empty is untagged. */
+  row_tag: string
   enabled: boolean
   last_run_at: number
   last_run_status: GroupIqRunStatus | ''
@@ -67,12 +66,10 @@ export type GroupIqRun = {
   target_id: number
   group: string
   model_name: string
-  provider_model_id: string
   provider_endpoint: string
   /** The detection service that ran this check, and what it measured, as configured at the time. */
-  provider: GroupIqProviderName | ''
+  provider: GroupIqProviderName | 'ztest' | ''
   scope: GroupIqScope | ''
-  effort: string
   status: GroupIqRunStatus
   trigger: GroupIqTrigger
   /** This check ran with a key an administrator typed in for it. The key itself is not stored. */
@@ -92,7 +89,7 @@ export type GroupIqRun = {
   max_reasoning_tokens: number
   /** Median latency of the correct attempts, in milliseconds. */
   latency_ms: number
-  /** The detection service's baseline for the same model and effort. ztest gives one; chanshui does not. */
+  /** Baseline figures a retired detection service reported; kept so old runs still render. */
   official_ok: number
   official_graded: number
   official_reasoning: number
@@ -110,15 +107,6 @@ export type GroupIqRun = {
   created_at: number
 }
 
-/** A model the detection service is able to check. */
-export type GroupIqModel = {
-  provider_model_id: string
-  code: string
-  name: string
-  vendor: string
-  efforts: string[]
-}
-
 /** One detection service as the configuration form offers it. */
 export type GroupIqProviderOption = {
   name: GroupIqProviderName
@@ -126,11 +114,7 @@ export type GroupIqProviderOption = {
   /** What the service can measure. */
   scopes: GroupIqScope[]
   /** The models the service can check; empty for a service that takes any model name. */
-  models: GroupIqModel[]
-  /** The attempt counts the service accepts; empty for a service that decides itself. */
-  run_choices: number[]
-  /** The reasoning efforts the service accepts; empty for a service with no such setting. */
-  efforts: string[]
+  models: string[]
 }
 
 export type GroupIqOptions = {
@@ -138,7 +122,6 @@ export type GroupIqOptions = {
   default_provider: GroupIqProviderName
   default_scope: GroupIqScope
   providers: GroupIqProviderOption[]
-  question_id: string
   min_interval: number
   max_interval: number
   /** The address of this gateway the detection service calls back. */
@@ -155,14 +138,13 @@ export type GroupIqTargetInput = {
   group: string
   provider: GroupIqProviderName
   scope: GroupIqScope
-  provider_model_id: string
   model_name: string
-  effort: string
-  runs: number
   quiet_start: string
   quiet_end: string
   interval_minutes: number
   provider_endpoint: string
+  /** A row tag: cards sharing it sit on the same board row. '' is untagged. */
+  row_tag: string
 }
 
 export type GroupIqTriggerResult = {

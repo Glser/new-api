@@ -7,12 +7,14 @@ published by the Free Software Foundation, either version 3 of the
 License, or (at your option) any later version.
 
 This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; even the implied warranty of
+but WITHOUT ANY WARRANTY; without even the implied warranty of
 MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 GNU Affero General Public License for more details.
 
 You should have received a copy of the GNU Affero General Public License
 along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
 */
 import { HeartPulse } from 'lucide-react'
 import type { ReactNode } from 'react'
@@ -23,8 +25,10 @@ import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 
 import { useGroupIqBoard } from '../hooks/use-group-iq-board'
+import { boardRowChunks } from '../lib'
 import type { GroupIqBoardRow } from '../types'
 import { GroupIqCard } from './group-iq-card'
+import { SortableCard, SortableCardGrid } from './group-iq-sortable'
 
 type GroupIqBoardProps = {
   /** The cards to show; omit them to let the board load itself. */
@@ -35,6 +39,9 @@ type GroupIqBoardProps = {
   /** The controls of one card, for an administrator. */
   renderCardActions?: (row: GroupIqBoardRow) => ReactNode
   emptyState?: ReactNode
+  /** Whether the cards may be dragged into a new saved order. */
+  canSort?: boolean
+  onReorder?: (ids: number[]) => void
 }
 
 // items-start keeps every card at its own height, so opening the run details
@@ -42,7 +49,7 @@ type GroupIqBoardProps = {
 const CARD_GRID_CLASSNAME =
   'grid items-start gap-4 [grid-template-columns:repeat(auto-fill,minmax(min(100%,24rem),1fr))]'
 
-/** The board as a grid of cards, one per checked group. */
+/** The board as rows of cards: one row per row tag, one card per group. */
 export function GroupIqBoard(props: GroupIqBoardProps) {
   const { t } = useTranslation()
   const boardQuery = useGroupIqBoard({ enabled: props.rows === undefined })
@@ -51,6 +58,7 @@ export function GroupIqBoard(props: GroupIqBoardProps) {
     props.rows === undefined ? boardQuery.isLoading : props.isLoading
   const isError = props.rows === undefined ? boardQuery.isError : props.isError
   const retry = props.rows === undefined ? boardQuery.refetch : props.onRetry
+  const canSort = (props.canSort ?? false) && props.onReorder != null
 
   if (isLoading) {
     return <LoadingState message={t('Loading detection results...')} />
@@ -76,15 +84,46 @@ export function GroupIqBoard(props: GroupIqBoardProps) {
       )
     )
   }
-  return (
-    <div className={CARD_GRID_CLASSNAME}>
-      {rows.map((row) => (
-        <GroupIqCard
-          key={row.target.id}
-          row={row}
-          actions={props.renderCardActions?.(row)}
-        />
+  // Dragging reorders the board's flat list; the split into rows below only
+  // lays the cards out, so a card dragged anywhere keeps its row tag and
+  // rejoins its row wherever in the order it lands.
+  const chunks = boardRowChunks(rows)
+  const grid = (
+    <div className='flex flex-col gap-4'>
+      {chunks.map((chunk) => (
+        <div key={chunk.tag || `untagged-${chunk.rows[0]?.target.id}`}>
+          {chunk.tag && (
+            <div className='text-muted-foreground mb-2 text-xs font-medium'>
+              {chunk.tag}
+            </div>
+          )}
+          <div className={CARD_GRID_CLASSNAME}>
+            {chunk.rows.map((row) => (
+              <SortableCard
+                key={row.target.id}
+                id={row.target.id}
+                canDrag={canSort}
+              >
+                <GroupIqCard
+                  row={row}
+                  actions={props.renderCardActions?.(row)}
+                />
+              </SortableCard>
+            ))}
+          </div>
+        </div>
       ))}
     </div>
+  )
+  if (!canSort || !props.onReorder) {
+    return grid
+  }
+  return (
+    <SortableCardGrid
+      ids={rows.map((row) => row.target.id)}
+      onReorder={props.onReorder}
+    >
+      {grid}
+    </SortableCardGrid>
   )
 }

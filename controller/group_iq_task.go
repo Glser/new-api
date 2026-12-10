@@ -184,15 +184,11 @@ func checkGroupIQTarget(ctx context.Context, target *model.GroupIQTarget, manual
 		TargetId:         target.Id,
 		Group:            target.Group,
 		ModelName:        target.ModelName,
-		ProviderModelID:  target.ProviderModelID,
 		ProviderEndpoint: target.ProviderEndpoint,
 		Provider:         target.GroupIQProviderName(),
 		Scope:            target.GroupIQScopeName(),
-		Effort:           target.Effort,
 		Status:           outcome.Status,
 		Trigger:          "scheduled",
-		QuestionID:       service.GroupIQReasoningQuestion,
-		Planned:          service.GroupIQNormalizeRuns(target.Runs),
 		ManualKey:        manualKey != "",
 	}
 	if manual {
@@ -203,8 +199,6 @@ func checkGroupIQTarget(ctx context.Context, target *model.GroupIQTarget, manual
 		run.ProviderRecordID = result.ProviderRecordID
 		run.ProviderReportID = result.ProviderReportID
 		run.ReportExpiresAt = result.ReportExpiresAt
-		// ztest reports no question of its own: the check was the one the
-		// target asked for, which is already recorded.
 		if result.QuestionID != "" {
 			run.QuestionID = result.QuestionID
 		}
@@ -227,6 +221,12 @@ func checkGroupIQTarget(ctx context.Context, target *model.GroupIQTarget, manual
 		run.Score = result.Score
 		run.Tokens = result.Tokens
 		run.ErrorCode = result.ProviderErrorCode
+		// A service that failed carries its own reason on the outcome; an
+		// succeeded one may carry what the score rests on, which the run
+		// keeps only when nothing else says why.
+		if result.ErrorMessage != "" {
+			run.ErrorDetail = result.ErrorMessage
+		}
 	}
 	if outcome.Err != nil {
 		run.ErrorDetail = outcome.Err.Error()

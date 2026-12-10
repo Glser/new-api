@@ -11,8 +11,8 @@ import (
 // The detection services (see model.GroupIQProviders) each speak their own
 // API. A provider is what one of them needs from the gateway to run a check,
 // and what it gives back once the check has finished. Every service-specific
-// wire detail lives in its own file: group_iq_provider.go for ztest,
-// group_iq_provider_chanshui.go for chanshui.
+// wire detail lives in its own file: group_iq_provider_chanshui.go for
+// chanshui, group_iq_provider_manxue.go for manxue.
 
 // GroupIQCheckRequest is what one check needs from the detection service.
 // APIKey is a short-lived gateway token or a key an administrator typed in; it
@@ -25,19 +25,14 @@ type GroupIQCheckRequest struct {
 	GatewayEndpoint string
 	// Model is the model name the service sends to this gateway.
 	Model string
-	// ProviderModelID is the service's own identifier of the model, when it
-	// has one: ztest refuses a model it does not list.
-	ProviderModelID string
-	Effort          string
-	Runs            int
 	// Scope is what to measure, one of the model.GroupIQScope values.
 	Scope string
 }
 
 // GroupIQCheckResult is the outcome of one check, in the terms of the console.
-// A service fills in what it measures and leaves the rest zero: ztest reports
-// attempts against its own baseline and gives no score, chanshui reports a
-// score and no baseline.
+// The service fills in what it measures and leaves the rest zero: chanshui
+// reports a score and no baseline. The Official* fields record the baseline
+// figures a retired service reported; they are kept so old runs still render.
 type GroupIQCheckResult struct {
 	ProviderReportID  string
 	ReportExpiresAt   int64
@@ -64,6 +59,9 @@ type GroupIQCheckResult struct {
 	HasScore bool
 	// Tokens is how many tokens the check used, or 0 when not reported.
 	Tokens int
+	// ErrorMessage is a text the service attached to the outcome: why a
+	// failed check failed, or what a finished one rests on.
+	ErrorMessage string
 	// AllFailed is set by the service when none of its attempts produced an
 	// answer: the gateway could not be reached or refused the key, so the
 	// check is a failure and not a score.
@@ -108,10 +106,10 @@ type groupIQProvider interface {
 // error naming the service when it is not one this gateway knows.
 func groupIQProviderFor(provider string) (groupIQProvider, error) {
 	switch provider {
-	case model.GroupIQProviderZtest:
-		return ztestGroupIQProvider{}, nil
 	case model.GroupIQProviderChanshui:
 		return chanshuiGroupIQProvider{}, nil
+	case model.GroupIQProviderManxue:
+		return manxueGroupIQProvider{}, nil
 	}
 	return nil, fmt.Errorf("unknown detection provider %q", provider)
 }
@@ -120,8 +118,8 @@ func groupIQProviderFor(provider string) (groupIQProvider, error) {
 // Nothing outside this package can change it: a check hands the service a live
 // gateway key, so where that key is sent is not a setting.
 var groupIQProviderAddresses = map[string]string{
-	model.GroupIQProviderZtest:    "https://ztest.ai",
 	model.GroupIQProviderChanshui: "https://chanshui.dev",
+	model.GroupIQProviderManxue:   "https://manxue.ai",
 }
 
 // GroupIQProviderAddress returns the address of the detection service, without

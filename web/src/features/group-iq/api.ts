@@ -83,6 +83,14 @@ export async function setGroupIqTargetEnabled(
   return requireServerSuccess(res.data)
 }
 
+/** Save the order an administrator dragged the board's cards into. */
+export async function reorderGroupIqTargets(
+  ids: number[]
+): Promise<ApiResponse<null>> {
+  const res = await api.put('/api/group-iq/order', { ids })
+  return requireServerSuccess(res.data)
+}
+
 export async function deleteGroupIqTarget(
   targetId: number
 ): Promise<ApiResponse<null>> {

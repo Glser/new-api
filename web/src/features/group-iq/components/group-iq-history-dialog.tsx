@@ -82,9 +82,7 @@ export function GroupIqHistoryDialog(props: GroupIqHistoryDialogProps) {
       }
       description={
         target
-          ? [target.group, target.model_name, target.effort]
-              .filter(Boolean)
-              .join(' · ')
+          ? [target.group, target.model_name].filter(Boolean).join(' · ')
           : undefined
       }
       contentClassName='sm:max-w-xl'

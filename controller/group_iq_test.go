@@ -33,21 +33,18 @@ import (
 	"gorm.io/gorm"
 )
 
-// A fake detection service: it records what the gateway submitted and answers
-// the first poll with a finished reasoning check.
-type fakeGroupIQProvider struct {
-	server       *httptest.Server
-	submitKey    atomic.Pointer[string]
-	submitBody   atomic.Pointer[map[string]any]
-	pollKey      atomic.Pointer[string]
-	submitStatus int
-	// holdSubmit, when set, keeps the submission open until it is closed, so a
-	// test can look at the token while its key is still live.
-	holdSubmit chan struct{}
+// A fake detection service for the token-lifecycle tests: the chanshui fake
+// with its submission held open until the test has read the token.
+func startHeldChanshuiProvider(t *testing.T) (*fakeChanshuiProvider, chan struct{}) {
+	t.Helper()
+	provider := startFakeChanshuiProvider(t, model.GroupIQScopeReasoning)
+	release := make(chan struct{})
+	provider.holdSubmit = release
+	return provider, release
 }
 
-// waitForGroupIQSubmit blocks until the gateway has submitted a check.
-func waitForGroupIQSubmit(t *testing.T, provider *fakeGroupIQProvider) string {
+// waitForChanshuiSubmit blocks until the gateway has submitted a check.
+func waitForChanshuiSubmit(t *testing.T, provider *fakeChanshuiProvider) string {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -58,46 +55,6 @@ func waitForGroupIQSubmit(t *testing.T, provider *fakeGroupIQProvider) string {
 	}
 	t.Fatal("the gateway did not submit a check to the provider")
 	return ""
-}
-
-func startFakeGroupIQProvider(t *testing.T) *fakeGroupIQProvider {
-	t.Helper()
-	provider := &fakeGroupIQProvider{submitStatus: http.StatusCreated}
-	keySeen := ""
-	pollKeySeen := ""
-	provider.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/iq/tests":
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			provider.submitBody.Store(&body)
-			keySeen, _ = body["api_key"].(string)
-			provider.submitKey.Store(&keySeen)
-			if provider.holdSubmit != nil {
-				<-provider.holdSubmit
-			}
-			if provider.submitStatus != http.StatusCreated {
-				w.WriteHeader(provider.submitStatus)
-				_, _ = w.Write([]byte(`{"error":{"code":"IQ_TEST_INVALID","fields":{"effort":"unsupported"}}}`))
-				return
-			}
-			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"data":{"record_id":"rec_1","result_key":"result-secret","status":"queued"}}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/iq/tests/rec_1":
-			pollKeySeen = r.Header.Get("X-IQ-Key")
-			provider.pollKey.Store(&pollKeySeen)
-			_, _ = w.Write([]byte(`{"data":{"test":{"status":"completed","ok":3,"wrong":0,"errors":0},
-				"runs":[{"seq":1,"outcome":"ok","reasoning_tokens":500,"latency_ms":9000}],
-				"stats":{"ok":3,"wrong":0,"errors":0,"median_reasoning_tokens":500,"min_reasoning_tokens":400,"max_reasoning_tokens":600,"median_latency_ms":9000},
-				"official":{"ok":10,"graded":10,"median_reasoning_tokens":474,"min_reasoning_tokens":279,"max_reasoning_tokens":696},
-				"official_latency":{"min_ms":4797,"max_ms":10518}}}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(provider.server.Close)
-	return provider
 }
 
 func setupGroupIQTest(t *testing.T) *gorm.DB {
@@ -133,23 +90,28 @@ func setupGroupIQTest(t *testing.T) *gorm.DB {
 	return db
 }
 
-// groupIQTestTarget is a target checked by ztest, the service the first tests
-// were written against. providerEndpoint is where its fake is listening.
+// groupIQTestTarget is a target checked by chanshui. providerEndpoint is
+// where its fake is listening.
 func groupIQTestTarget(providerEndpoint string) *model.GroupIQTarget {
 	return &model.GroupIQTarget{
-		Group: "vip", ProviderModelID: service.GroupIQModels[0].ProviderModelID, ModelName: service.GroupIQModels[0].Code,
-		Effort: "high", Runs: 3, IntervalMinutes: 60, ProviderEndpoint: providerEndpoint, Enabled: true,
-		Provider: model.GroupIQProviderZtest, Scope: model.GroupIQScopeReasoning,
+		Group: "vip", ModelName: "some-model-only-this-gateway-serves",
+		IntervalMinutes: 60, ProviderEndpoint: providerEndpoint, Enabled: true,
+		Provider: model.GroupIQProviderChanshui, Scope: model.GroupIQScopeReasoning,
 	}
 }
 
-// groupIQTestRequest is a valid request for a ztest target, as the console
+// ptrString copies a string into a fresh pointer, for request fields a nil of
+// which means "leave the target as it is".
+func ptrString(value string) *string {
+	return &value
+}
+
+// groupIQTestRequest is a valid request for a chanshui target, as the console
 // sends one. Tests change the field they are checking.
 func groupIQTestRequest() groupIQTargetRequest {
 	return groupIQTargetRequest{
-		Group: "vip", Provider: model.GroupIQProviderZtest, Scope: model.GroupIQScopeReasoning,
-		ProviderModelID: service.GroupIQModels[1].ProviderModelID, ModelName: service.GroupIQModels[1].Code,
-		Effort: "high", Runs: 3, IntervalMinutes: 60, ProviderEndpoint: "https://ztest.ai",
+		Group: "vip", Provider: model.GroupIQProviderChanshui, Scope: model.GroupIQScopeReasoning,
+		ModelName: "some-model-only-this-gateway-serves", IntervalMinutes: 60, ProviderEndpoint: "https://chanshui.dev",
 	}
 }
 
@@ -157,7 +119,7 @@ func groupIQTestRequest() groupIQTargetRequest {
 // nothing about it reaches the database: no token row is created for it.
 func TestGroupIQCheckRunsWithTypedInKeyAndStoresNothing(t *testing.T) {
 	db := setupGroupIQTest(t)
-	provider := startFakeGroupIQProvider(t)
+	provider := startFakeChanshuiProvider(t, model.GroupIQScopeReasoning)
 	target := groupIQTestTarget(provider.server.URL)
 	require.NoError(t, target.Insert())
 
@@ -175,7 +137,7 @@ func TestGroupIQCheckRunsWithTypedInKeyAndStoresNothing(t *testing.T) {
 // check with, and the provider must not be called.
 func TestGroupIQCheckWithoutAnyKeyStopsBeforeTheProvider(t *testing.T) {
 	setupGroupIQTest(t)
-	provider := startFakeGroupIQProvider(t)
+	provider := startFakeChanshuiProvider(t, model.GroupIQScopeReasoning)
 	target := groupIQTestTarget(provider.server.URL)
 	require.NoError(t, target.Insert())
 
@@ -236,7 +198,7 @@ func TestGroupIQTriggerStoresNoKeyInTheTask(t *testing.T) {
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1}`))
 	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"default","vip":"vip"}`))
 	require.NoError(t, db.AutoMigrate(&model.SystemTask{}, &model.SystemTaskLock{}))
-	target := groupIQTestTarget("https://ztest.ai")
+	target := groupIQTestTarget("https://chanshui.dev")
 	require.NoError(t, target.Insert())
 
 	router := gin.New()
@@ -286,7 +248,7 @@ func TestGroupIQTriggerStoresNoKeyInTheTask(t *testing.T) {
 
 func TestGroupIQCheckIssuesAndDestroysScopedToken(t *testing.T) {
 	db := setupGroupIQTest(t)
-	provider := startFakeGroupIQProvider(t)
+	provider := startFakeChanshuiProvider(t, model.GroupIQScopeReasoning)
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1}`))
 	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"default","vip":"vip"}`))
 
@@ -296,18 +258,17 @@ func TestGroupIQCheckIssuesAndDestroysScopedToken(t *testing.T) {
 
 	require.Equal(t, model.GroupIQRunStatusSucceeded, outcome.Status)
 	require.Equal(t, 3, outcome.Provider.OK)
-	require.Equal(t, 474, outcome.Provider.OfficialReason)
-	require.Equal(t, "rec_1", outcome.Provider.ProviderRecordID)
+	require.Equal(t, "aud_1", outcome.Provider.ProviderRecordID)
 
 	// The token handed to the provider is scoped to one group and one model.
 	submitted := *provider.submitKey.Load()
 	require.NotEmpty(t, submitted)
 	var token model.Token
 	require.NoError(t, db.Unscoped().Order("id desc").First(&token).Error)
-	assert.Equal(t, "group-iq:vip:"+service.GroupIQModels[0].Code, token.Name)
+	assert.Equal(t, "group-iq:vip:some-model-only-this-gateway-serves", token.Name)
 	assert.True(t, token.UnlimitedQuota)
 	assert.True(t, token.ModelLimitsEnabled)
-	assert.Equal(t, service.GroupIQModels[0].Code, token.ModelLimits)
+	assert.Equal(t, "some-model-only-this-gateway-serves", token.ModelLimits)
 	assert.Equal(t, "vip", token.Group)
 	assert.Equal(t, 1, token.UserId)
 	assert.LessOrEqual(t, token.ExpiredTime, common.GetTimestamp(), "a destroyed token is already expired")
@@ -317,12 +278,9 @@ func TestGroupIQCheckIssuesAndDestroysScopedToken(t *testing.T) {
 	var keyRows int64
 	require.NoError(t, db.Unscoped().Model(&model.Token{}).Where("key = ?", submitted).Count(&keyRows).Error)
 	assert.Zero(t, keyRows, "no row keeps the key that was handed to the provider")
-	assert.Equal(t, "result-secret", *provider.pollKey.Load(), "polling unlocks per-attempt detail")
 
 	// The gateway root is what the provider was told to call back.
-	assert.Equal(t, operation_setting.GroupIQGatewayAddress(), (*provider.submitBody.Load())["endpoint"])
-	assert.Equal(t, service.GroupIQReasoningQuestion, (*provider.submitBody.Load())["question_id"])
-	assert.Equal(t, float64(3), (*provider.submitBody.Load())["planned"])
+	assert.Equal(t, operation_setting.GroupIQDefaultGatewayAddress, (*provider.submitBody.Load())["base_url"])
 
 	// No copy of the key is kept in a result row.
 	var persisted int64
@@ -332,7 +290,7 @@ func TestGroupIQCheckIssuesAndDestroysScopedToken(t *testing.T) {
 
 func TestGroupIQCheckDestroysTokenWhenProviderRejects(t *testing.T) {
 	db := setupGroupIQTest(t)
-	provider := startFakeGroupIQProvider(t)
+	provider := startFakeChanshuiProvider(t, model.GroupIQScopeReasoning)
 	provider.submitStatus = http.StatusBadRequest
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1}`))
 	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"default","vip":"vip"}`))
@@ -341,9 +299,7 @@ func TestGroupIQCheckDestroysTokenWhenProviderRejects(t *testing.T) {
 	outcome := service.RunGroupIQCheck(context.Background(), target, service.GroupIQCredential{Issued: true})
 
 	require.Equal(t, model.GroupIQRunStatusFailed, outcome.Status)
-	var fieldErr *service.ProviderFieldError
-	require.ErrorAs(t, outcome.Err, &fieldErr)
-	assert.Equal(t, []string{"effort"}, fieldErr.Fields)
+	assert.ErrorIs(t, outcome.Err, service.ErrGroupIQProviderRejected)
 
 	// The provider refused the check, and the token issued for it is gone.
 	submitted := *provider.submitKey.Load()
@@ -363,11 +319,9 @@ func TestGroupIQCheckDestroysTokenWhenProviderRejects(t *testing.T) {
 // submission open until the test has read the token.
 func TestGroupIQIssuedTokenIsShortLivedAndScoped(t *testing.T) {
 	db := setupGroupIQTest(t)
-	provider := startFakeGroupIQProvider(t)
+	provider, release := startHeldChanshuiProvider(t)
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1}`))
 	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"default","vip":"vip"}`))
-	release := make(chan struct{})
-	provider.holdSubmit = release
 
 	target := groupIQTestTarget(provider.server.URL)
 	require.NoError(t, target.Insert())
@@ -377,7 +331,7 @@ func TestGroupIQIssuedTokenIsShortLivedAndScoped(t *testing.T) {
 		done <- service.RunGroupIQCheck(context.Background(), target, service.GroupIQCredential{Issued: true})
 	}()
 
-	submitted := waitForGroupIQSubmit(t, provider)
+	submitted := waitForChanshuiSubmit(t, provider)
 	require.True(t, before <= common.GetTimestamp())
 	var token model.Token
 	// While the check runs the key is live, so a normal query finds it.
@@ -387,7 +341,7 @@ func TestGroupIQIssuedTokenIsShortLivedAndScoped(t *testing.T) {
 	assert.LessOrEqual(t, token.ExpiredTime, common.GetTimestamp()+int64((30*time.Minute).Seconds()), "and for at most 30 minutes in total")
 	assert.True(t, token.UnlimitedQuota)
 	assert.Equal(t, "vip", token.Group)
-	assert.Equal(t, service.GroupIQModels[0].Code, token.ModelLimits)
+	assert.Equal(t, "some-model-only-this-gateway-serves", token.ModelLimits)
 
 	close(release)
 	outcome := <-done
@@ -463,50 +417,42 @@ func TestGroupIQTargetValidation(t *testing.T) {
 	setupGroupIQTest(t)
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1,"auto":1}`))
 
-	ztest := groupIQTestRequest()
-	require.NoError(t, validateGroupIQTarget(&ztest, ""))
-	// A check of ztest is limited to the models it lists, so the id is kept.
-	assert.Equal(t, service.GroupIQModels[1].ProviderModelID, ztest.ProviderModelID)
-
-	chanshui := groupIQTestRequest()
-	chanshui.Provider = model.GroupIQProviderChanshui
-	chanshui.ModelName = "some-model-only-this-gateway-serves"
-	require.NoError(t, validateGroupIQTarget(&chanshui, ""))
-	// chanshui takes any model name and no attempt count, so neither of the
-	// ztest-only fields is looked at.
-	chanshuiAudit := chanshui
-	chanshuiAudit.Scope = model.GroupIQScopeAudit
-	require.NoError(t, validateGroupIQTarget(&chanshuiAudit, ""))
+	request := groupIQTestRequest()
+	require.NoError(t, validateGroupIQTarget(&request, ""))
+	audit := groupIQTestRequest()
+	audit.Scope = model.GroupIQScopeAudit
+	require.NoError(t, validateGroupIQTarget(&audit, ""))
 
 	// The address is the service's own. A request cannot send a key to an
 	// address of its choosing, whatever it puts in the address field.
 	changed := groupIQTestRequest()
 	changed.ProviderEndpoint = "https://attacker.example"
 	require.NoError(t, validateGroupIQTarget(&changed, ""))
-	assert.Equal(t, "https://ztest.ai", changed.ProviderEndpoint)
-	changed = chanshui
-	changed.ProviderEndpoint = "https://attacker.example"
-	require.NoError(t, validateGroupIQTarget(&changed, ""))
 	assert.Equal(t, "https://chanshui.dev", changed.ProviderEndpoint)
 
+	// A row tag is trimmed, kept short, and a nil one leaves the target alone.
+	tagged := groupIQTestRequest()
+	tagged.RowTag = ptrString("  claude  ")
+	require.NoError(t, validateGroupIQTarget(&tagged, ""))
+	assert.Equal(t, "claude", *tagged.RowTag)
+	tagged.RowTag = ptrString(strings.Repeat("x", 33))
+	assert.Error(t, validateGroupIQTarget(&tagged, ""), "a row tag has to fit its column")
+	untagged := groupIQTestRequest()
+	untagged.RowTag = nil
+	require.NoError(t, validateGroupIQTarget(&untagged, ""))
+
 	cases := map[string]func(request *groupIQTargetRequest){
-		"unknown group":      func(request *groupIQTargetRequest) { request.Group = "nope" },
-		"auto group":         func(request *groupIQTargetRequest) { request.Group = "auto" },
-		"no provider":        func(request *groupIQTargetRequest) { request.Provider = "" },
-		"unknown provider":   func(request *groupIQTargetRequest) { request.Provider = "https://some.other.example" },
-		"no scope":           func(request *groupIQTargetRequest) { request.Scope = "" },
-		"unknown scope":      func(request *groupIQTargetRequest) { request.Scope = "everything" },
-		"ztest cannot audit": func(request *groupIQTargetRequest) { request.Scope = model.GroupIQScopeAudit },
-		"unsupported model":  func(request *groupIQTargetRequest) { request.ProviderModelID = "model_nope" },
-		"unsupported effort": func(request *groupIQTargetRequest) { request.Effort = "low" },
-		"too many runs":      func(request *groupIQTargetRequest) { request.Runs = 99 },
-		// ztest accepts 1, 3 or 5 attempts; it refuses 2 with "测试次数不正确".
-		"even runs":          func(request *groupIQTargetRequest) { request.Runs = 2 },
-		"too few runs":       func(request *groupIQTargetRequest) { request.Runs = 0 },
+		"unknown group":     func(request *groupIQTargetRequest) { request.Group = "nope" },
+		"auto group":        func(request *groupIQTargetRequest) { request.Group = "auto" },
+		"no provider":       func(request *groupIQTargetRequest) { request.Provider = "" },
+		"retired provider":  func(request *groupIQTargetRequest) { request.Provider = model.GroupIQProviderZtest },
+		"unknown provider":  func(request *groupIQTargetRequest) { request.Provider = "https://some.other.example" },
+		"no scope":          func(request *groupIQTargetRequest) { request.Scope = "" },
+		"unknown scope":     func(request *groupIQTargetRequest) { request.Scope = "everything" },
+		"model too long":    func(request *groupIQTargetRequest) { request.ModelName = strings.Repeat("m", 256) },
 		"interval too short": func(request *groupIQTargetRequest) { request.IntervalMinutes = 1 },
-		"interval too long":  func(request *groupIQTargetRequest) { request.IntervalMinutes = 60 * 24 * 31 },
+		"interval too long": func(request *groupIQTargetRequest) { request.IntervalMinutes = 60 * 24 * 31 },
 		"chanshui without model": func(request *groupIQTargetRequest) {
-			request.Provider = model.GroupIQProviderChanshui
 			request.ModelName = ""
 		},
 	}
@@ -543,7 +489,7 @@ func TestGroupIQBoardHidesGroupsAUserCannotUse(t *testing.T) {
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1,"secret":1}`))
 	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"default","vip":"vip"}`))
 	for _, group := range []string{"default", "vip", "secret"} {
-		require.NoError(t, db.Create(&model.GroupIQTarget{Group: group, ProviderModelID: "m", ModelName: "m", Effort: "high", Runs: 1, IntervalMinutes: 60, ProviderEndpoint: "https://p.invalid", Enabled: true}).Error)
+		require.NoError(t, db.Create(&model.GroupIQTarget{Group: group, ModelName: "m", IntervalMinutes: 60, ProviderEndpoint: "https://p.invalid", Enabled: true}).Error)
 	}
 
 	// The same model has different traffic in each group. Cards must show the
@@ -757,42 +703,29 @@ func TestGroupIQOptionsMatchTheConsoleForm(t *testing.T) {
 	assert.Equal(t, map[string][]string{"vip": {"custom-alias"}, "default": {"other-model"}}, response.Data.ModelsByGroup)
 
 	// Every service a target can name is offered, and nothing else is.
-	require.Len(t, response.Data.Providers, len(model.GroupIQProviders))
-	offered := make(map[string]map[string]any, len(response.Data.Providers))
+	require.Len(t, response.Data.Providers, 2, "ztest is retired; chanshui and manxue are the services offered")
+	byName := make(map[string]map[string]any, len(response.Data.Providers))
 	for _, provider := range response.Data.Providers {
-		name, _ := provider["name"].(string)
-		assert.NotEmpty(t, name, "the form selects a service by name")
-		assert.Contains(t, model.GroupIQProviders, name)
-		address, _ := provider["address"].(string)
-		assert.Equal(t, service.GroupIQProviderAddress(name), address, "the form shows where the service lives")
-		scopes, _ := provider["scopes"].([]any)
-		assert.NotEmpty(t, scopes, "a service measures at least one thing")
-		offered[name] = provider
+		byName[provider["name"].(string)] = provider
 	}
-	// A new target starts on the default service, which has to be one of them.
-	assert.Contains(t, offered, response.Data.DefaultProvider)
-	assert.Equal(t, model.GroupIQScopeReasoning, response.Data.DefaultScope)
-
-	ztest := offered[model.GroupIQProviderZtest]
-	models, _ := ztest["models"].([]any)
-	require.Len(t, models, len(service.GroupIQModels), "ztest is asked for a model by its own id")
-	for _, item := range models {
-		entry := item.(map[string]any)
-		id, _ := entry["provider_model_id"].(string)
-		code, _ := entry["code"].(string)
-		assert.NotEmpty(t, id, "the form selects a model by provider_model_id")
-		assert.NotEmpty(t, code, "the form shows the gateway model name")
-		_, known := service.FindGroupIQModel(id)
-		assert.True(t, known, "the offered id is one a check can be submitted with")
-	}
-	ztestScopes, _ := ztest["scopes"].([]any)
-	assert.Len(t, ztestScopes, 1, "ztest measures reasoning only")
-
-	chanshui := offered[model.GroupIQProviderChanshui]
+	chanshui := byName[model.GroupIQProviderChanshui]
+	require.NotNil(t, chanshui)
+	assert.Equal(t, service.GroupIQProviderAddress(model.GroupIQProviderChanshui), chanshui["address"], "the form shows where the service lives")
 	chanshuiModels, _ := chanshui["models"].([]any)
 	assert.Empty(t, chanshuiModels, "chanshui takes any model name, so the form offers a free text field")
 	chanshuiScopes, _ := chanshui["scopes"].([]any)
 	assert.Len(t, chanshuiScopes, 2, "chanshui measures reasoning alone or a whole audit")
+
+	manxue := byName[model.GroupIQProviderManxue]
+	require.NotNil(t, manxue)
+	assert.Equal(t, service.GroupIQProviderAddress(model.GroupIQProviderManxue), manxue["address"])
+	manxueScopes, _ := manxue["scopes"].([]any)
+	assert.Len(t, manxueScopes, 1, "manxue measures reasoning only")
+	manxueModels, _ := manxue["models"].([]any)
+	assert.Empty(t, manxueModels, "manxue takes any model name the gateway serves")
+
+	assert.Equal(t, model.GroupIQProviderChanshui, response.Data.DefaultProvider)
+	assert.Equal(t, model.GroupIQScopeReasoning, response.Data.DefaultScope)
 
 	assert.Equal(t, groupIQMinIntervalMinutes, response.Data.MinInterval)
 	assert.Equal(t, groupIQMaxIntervalMinutes, response.Data.MaxInterval)
@@ -934,9 +867,9 @@ func TestGroupIQSettings(t *testing.T) {
 	// Each detection service is reached at its own built-in address. There is
 	// no setting for them any more: a service speaks one API, so an address
 	// an administrator could type could not be called.
-	assert.Equal(t, "https://ztest.ai", service.GroupIQProviderAddress(model.GroupIQProviderZtest))
 	assert.Equal(t, "https://chanshui.dev", service.GroupIQProviderAddress(model.GroupIQProviderChanshui))
 	assert.Equal(t, "", service.GroupIQProviderAddress("unknown"))
+	assert.Equal(t, "", service.GroupIQProviderAddress(model.GroupIQProviderZtest), "ztest is retired and has no address any more")
 	// A new target starts on the first service of the list.
 	assert.Equal(t, model.GroupIQProviderChanshui, model.GroupIQProviders[0])
 }
@@ -974,15 +907,6 @@ func TestGroupIQGatewayAddressResolution(t *testing.T) {
 	assert.NoError(t, operation_setting.ValidateGroupIQGatewayAddress("https://gateway.example/v1"))
 }
 
-// The provider accepts 1, 3 or 5 attempts. A target saved with another count
-// is checked with the nearest accepted count that is not larger, so it is not
-// refused on every run.
-func TestGroupIQNormalizesAttemptCount(t *testing.T) {
-	for runs, want := range map[int]int{0: 1, 1: 1, 2: 1, 3: 3, 4: 3, 5: 5, 6: 5} {
-		assert.Equal(t, want, service.GroupIQNormalizeRuns(runs), "runs=%d", runs)
-	}
-}
-
 // A detection service address the outbound policy rejects fails the check
 // before any key is issued. The address is a reserved documentation domain,
 // which the policy refuses and which routes nowhere, so the check never leaves
@@ -1005,31 +929,19 @@ func TestGroupIQUnreachableProviderIssuesNoToken(t *testing.T) {
 	assert.Zero(t, tokens, "no key is created for a check that cannot be submitted")
 }
 
-// A target saved with an attempt count the provider refuses is still checked:
-// the count is normalised and the submitted request is accepted.
-func TestGroupIQCheckNormalizesLegacyAttemptCount(t *testing.T) {
-	setupGroupIQTest(t)
-	provider := startFakeGroupIQProvider(t)
-	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1}`))
-	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"default","vip":"vip"}`))
-
-	target := groupIQTestTarget(provider.server.URL)
-	target.Runs = 2 // the provider refuses this count outright
-	outcome := service.RunGroupIQCheck(context.Background(), target, service.GroupIQCredential{Issued: true})
-
-	require.Equal(t, model.GroupIQRunStatusSucceeded, outcome.Status)
-	assert.Equal(t, float64(1), (*provider.submitBody.Load())["planned"])
-}
-
 // A fake chanshui.dev: it records what the gateway submitted, answers a submit
 // with 202 and an id, and answers the first poll with a check still running
 // and the second with a finished report.
 type fakeChanshuiProvider struct {
 	server     *httptest.Server
 	submitBody atomic.Pointer[map[string]any]
+	submitKey  atomic.Pointer[string]
 	polls      atomic.Int32
 	// submitStatus, when not 202, is what a submit is refused with.
 	submitStatus int
+	// holdSubmit, when set, keeps the submission open until it is closed, so a
+	// test can look at the token while its key is still live.
+	holdSubmit chan struct{}
 }
 
 // fakeChanshuiReport is a finished reasoning paper as chanshui reports one.
@@ -1079,6 +991,12 @@ func startFakeChanshuiProvider(t *testing.T, scope string) *fakeChanshuiProvider
 			var body map[string]any
 			require.NoError(t, json.Unmarshal(plain, &body))
 			provider.submitBody.Store(&body)
+			if key, ok := body["key"].(string); ok {
+				provider.submitKey.Store(&key)
+			}
+			if provider.holdSubmit != nil {
+				<-provider.holdSubmit
+			}
 			if provider.submitStatus != 0 && provider.submitStatus != http.StatusAccepted {
 				w.Header().Set("Retry-After", "37")
 				w.WriteHeader(provider.submitStatus)
@@ -1202,12 +1120,13 @@ func TestGroupIQChanshuiRateLimitIsQuotaAndEchoesNothing(t *testing.T) {
 	assert.NotContains(t, outcome.Err.Error(), "sk-secret-typed-in-key")
 }
 
-// A target saved before a check could name its detection service has none.
-// It was checked by ztest, the only service there was, and still is: its
-// check goes through the ztest adapter with the address the row already has.
-func TestGroupIQTargetWithoutProviderIsCheckedByZtest(t *testing.T) {
+// A target saved before a check could name its detection service has none, and
+// one saved while ztest existed may still name it. Both are retired shapes:
+// they are read as chanshui, and their check goes through the chanshui adapter
+// with the address the row already has.
+func TestGroupIQTargetWithoutProviderIsCheckedByChanshui(t *testing.T) {
 	setupGroupIQTest(t)
-	provider := startFakeGroupIQProvider(t)
+	provider := startFakeChanshuiProvider(t, model.GroupIQScopeReasoning)
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1}`))
 	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"default","vip":"vip"}`))
 
@@ -1217,15 +1136,18 @@ func TestGroupIQTargetWithoutProviderIsCheckedByZtest(t *testing.T) {
 	legacy := groupIQTestTarget(provider.server.URL)
 	legacy.Provider = ""
 	legacy.Scope = ""
-	assert.Equal(t, model.GroupIQProviderZtest, legacy.GroupIQProviderName())
+	assert.Equal(t, model.GroupIQProviderChanshui, legacy.GroupIQProviderName())
 	assert.Equal(t, model.GroupIQScopeReasoning, legacy.GroupIQScopeName())
+	// A row that still names the retired service reads as chanshui too.
+	ztestRow := groupIQTestTarget(provider.server.URL)
+	ztestRow.Provider = model.GroupIQProviderZtest
+	assert.Equal(t, model.GroupIQProviderChanshui, ztestRow.GroupIQProviderName())
 
 	outcome := service.RunGroupIQCheck(context.Background(), legacy, service.GroupIQCredential{Key: "typed-in-key"})
 
 	assert.Equal(t, model.GroupIQRunStatusSucceeded, outcome.Status, "the error was: %v", outcome.Err)
 	require.NotNil(t, provider.submitBody.Load())
-	assert.Equal(t, "typed-in-key", (*provider.submitBody.Load())["api_key"], "the check went through the ztest adapter")
-	assert.Equal(t, service.GroupIQReasoningQuestion, (*provider.submitBody.Load())["question_id"], "with the reasoning question ztest is asked")
+	assert.Equal(t, "typed-in-key", (*provider.submitBody.Load())["key"], "the check went through the chanshui adapter")
 }
 
 // A check is recorded with the service that ran it, what it measured, and the

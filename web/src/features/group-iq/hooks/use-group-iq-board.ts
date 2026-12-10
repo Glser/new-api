@@ -16,9 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
-import { getGroupIqBoard } from '../api'
+import { getGroupIqBoard, reorderGroupIqTargets } from '../api'
 import { groupIqQueryKeys } from '../lib'
 import type { GroupIqBoardRow, GroupIqRun } from '../types'
 
@@ -46,5 +46,45 @@ export function useGroupIqBoard(options?: { enabled?: boolean }) {
     enabled: options?.enabled ?? true,
     // A scheduled check can finish at any moment, so keep the board fresh.
     refetchInterval: 15000,
+  })
+}
+
+/** Drag a card to a new position: the board moves at once, the order is saved, and a failed save restores what was on the server. */
+export function useReorderGroupIqBoard() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (ids: number[]) => {
+      await reorderGroupIqTargets(ids)
+      return ids
+    },
+    onMutate: async (ids) => {
+      await queryClient.cancelQueries({ queryKey: groupIqQueryKeys.board() })
+      const previous = queryClient.getQueryData<GroupIqBoardRow[]>(
+        groupIqQueryKeys.board()
+      )
+      if (previous) {
+        const byId = new Map(previous.map((row) => [row.target.id, row]))
+        const reordered = ids
+          .map((id) => byId.get(id))
+          .filter((row) => row != null)
+        // The board renders what it holds, so only a complete reorder
+        // replaces the cache: a partial one would drop cards from view.
+        if (reordered.length === previous.length) {
+          queryClient.setQueryData<GroupIqBoardRow[]>(
+            groupIqQueryKeys.board(),
+            reordered
+          )
+        }
+      }
+      return { previous }
+    },
+    onError: (_error, _ids, context) => {
+      if (context?.previous) {
+        queryClient.setQueryData(groupIqQueryKeys.board(), context.previous)
+      }
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: groupIqQueryKeys.board() })
+    },
   })
 }

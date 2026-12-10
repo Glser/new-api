@@ -48,7 +48,10 @@ import {
   type GroupIqCardActions,
 } from './components/group-iq-row-actions'
 import { GroupIqTargetDialog } from './components/group-iq-target-dialog'
-import { useGroupIqBoard } from './hooks/use-group-iq-board'
+import {
+  useGroupIqBoard,
+  useReorderGroupIqBoard,
+} from './hooks/use-group-iq-board'
 import { GROUP_IQ_RESOURCE, groupIqQueryKeys } from './lib'
 import type {
   GroupIqBoardRow,
@@ -144,6 +147,7 @@ export function GroupIq() {
   // fall back to the target's own model name and a generic icon.
   const optionsQuery = useGroupIqOptions(canRead || canWrite)
   const boardQuery = useGroupIqBoard()
+  const reorder = useReorderGroupIqBoard()
   const { save, remove, check } = useGroupIqMutations()
 
   const [targetDialog, setTargetDialog] = useState<{
@@ -245,6 +249,17 @@ export function GroupIq() {
             isError={boardQuery.isError}
             onRetry={boardQuery.refetch}
             renderCardActions={showControls ? renderCardActions : undefined}
+            canSort={canWrite}
+            onReorder={(ids) => {
+              reorder.mutate(ids, {
+                onError: (error: Error) => {
+                  handleServerError(
+                    error,
+                    t('Failed to save the card order')
+                  )
+                },
+              })
+            }}
             emptyState={
               canWrite ? (
                 <EmptyState

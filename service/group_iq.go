@@ -307,9 +307,6 @@ func RunGroupIQCheck(ctx context.Context, target *model.GroupIQTarget, credentia
 		ProviderEndpoint: endpoint,
 		GatewayEndpoint:  gatewayAddress,
 		Model:            target.ModelName,
-		ProviderModelID:  target.ProviderModelID,
-		Effort:           target.Effort,
-		Runs:             GroupIQNormalizeRuns(target.Runs),
 		Scope:            target.GroupIQScopeName(),
 	}
 	// Reject what can be rejected before a key exists.

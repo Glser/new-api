@@ -29,6 +29,7 @@ import type { ComboboxInputOption } from '@/components/ui/combobox-input'
 import {
   Form,
   FormControl,
+  FormDescription,
   FormField,
   FormItem,
   FormLabel,
@@ -47,17 +48,14 @@ import { safeNumberFieldProps } from '@/features/system-settings/utils/numeric-f
 import {
   createTargetSchema,
   defaultTargetInput,
-  findModel,
   findProvider,
   providerFormDefaults,
   providerLabel,
-  runChoices,
   targetToInput,
   type GroupIqTargetFormInput,
 } from '../lib'
 import type {
   GroupIqOptions,
-  GroupIqProviderName,
   GroupIqScope,
   GroupIqTarget,
   GroupIqTargetInput,
@@ -71,29 +69,12 @@ function emptyOptions(): GroupIqOptions {
     default_provider: 'chanshui',
     default_scope: 'reasoning',
     providers: [],
-    question_id: '',
     min_interval: 10,
     max_interval: 43200,
     gateway_address: '',
     groups: [],
     models_by_group: {},
     checkable: {},
-  }
-}
-
-/** Label the reasoning effort the way the rest of the console does. */
-function effortLabel(effort: string, t: (key: string) => string): string {
-  switch (effort) {
-    case 'low':
-      return t('Low')
-    case 'medium':
-      return t('Medium')
-    case 'high':
-      return t('High')
-    case 'xhigh':
-      return t('Extra high')
-    default:
-      return effort
   }
 }
 
@@ -133,53 +114,10 @@ export function GroupIqTargetDialog(props: GroupIqTargetDialogProps) {
   const providerName = form.watch('provider') ?? 'chanshui'
   const scope = form.watch('scope') ?? 'reasoning'
   const provider = findProvider(options, providerName)
-  const isZtest = providerName === 'ztest'
   const scopes = provider?.scopes ?? ['reasoning']
   function scopeLabel(value: GroupIqScope) {
     if (value === 'audit') return t('Full audit')
-    return isZtest ? t('Reasoning only') : t('Reasoning and vision')
-  }
-
-  const attempts = runChoices(provider)
-  const providerModelId = form.watch('provider_model_id') ?? ''
-  // Memoized so the effect below does not run on every render.
-  const efforts = useMemo(
-    () => findModel(options, providerName, providerModelId)?.efforts ?? [],
-    [options, providerModelId, providerName]
-  )
-
-  // Picking another model may leave an effort that model does not support.
-  useEffect(() => {
-    const lastEffort = efforts.at(-1)
-    if (
-      lastEffort !== undefined &&
-      !efforts.includes(form.getValues('effort'))
-    ) {
-      form.setValue('effort', lastEffort, {
-        shouldDirty: isEditMode,
-        shouldValidate: form.formState.isSubmitted,
-      })
-    }
-  }, [efforts, form, isEditMode])
-
-  // Another service checks with other fields: one takes a model from a list
-  // and an attempt count, the other a model name of any kind. Switching puts
-  // the new service's first valid choice in each of them, and clears what
-  // the form said about the old ones. The group and the interval are the
-  // administrator's and are left as they are.
-  const changeProvider = (next: GroupIqProviderName) => {
-    const nextProvider = findProvider(options, next)
-    const nextScope = nextProvider?.scopes.includes(scope)
-      ? scope
-      : (nextProvider?.scopes[0] ?? 'reasoning')
-    form.setValue('provider', next)
-    form.setValue('scope', nextScope)
-    form.setValue('provider_endpoint', nextProvider?.address ?? '')
-    const defaults = providerFormDefaults(options, next)
-    form.setValue('provider_model_id', defaults.provider_model_id)
-    form.setValue('model_name', defaults.model_name)
-    form.setValue('effort', defaults.effort)
-    form.setValue('runs', defaults.runs)
+    return t('Reasoning and vision')
   }
 
   const groupOptions = useMemo<ComboboxInputOption[]>(() => {
@@ -199,21 +137,8 @@ export function GroupIqTargetDialog(props: GroupIqTargetDialogProps) {
 
   const modelOptions = useMemo<ComboboxInputOption[]>(() => {
     const names = options?.models_by_group?.[group] ?? []
-    if (!isZtest) return names.map((name) => ({ value: name, label: name }))
-
-    const enabled = new Set(names)
-    return (provider?.models ?? [])
-      .filter(
-        (model) =>
-          enabled.has(model.code) ||
-          (target?.group === group &&
-            target.provider_model_id === model.provider_model_id)
-      )
-      .map((model) => ({
-        value: model.provider_model_id,
-        label: `${model.name} (${model.code})`,
-      }))
-  }, [group, isZtest, options, provider, target])
+    return names.map((name) => ({ value: name, label: name }))
+  }, [group, options])
 
   function changeGroup(next: string | null) {
     if (!next || next === group) return
@@ -221,8 +146,6 @@ export function GroupIqTargetDialog(props: GroupIqTargetDialogProps) {
     const name = form.getValues('model_name')
     if (!options?.models_by_group?.[next]?.includes(name)) {
       form.setValue('model_name', '')
-      form.setValue('provider_model_id', '')
-      form.setValue('effort', '')
     }
   }
 
@@ -285,7 +208,18 @@ export function GroupIqTargetDialog(props: GroupIqTargetDialogProps) {
                       (item) => item.name === value
                     )
                     if (next && next.name !== field.value) {
-                      changeProvider(next.name)
+                      // Another service checks with other fields: switching
+                      // puts the new service's first valid choice in each of
+                      // them. The group and the interval are the
+                      // administrator's and are left as they are.
+                      form.setValue('provider', next.name)
+                      const nextScope = next.scopes.includes(scope)
+                        ? scope
+                        : (next.scopes[0] ?? 'reasoning')
+                      form.setValue('scope', nextScope)
+                      form.setValue('provider_endpoint', next.address ?? '')
+                      const defaults = providerFormDefaults(options, next.name)
+                      form.setValue('model_name', defaults.model_name)
                     }
                   }}
                 >
@@ -367,71 +301,32 @@ export function GroupIqTargetDialog(props: GroupIqTargetDialogProps) {
             )}
           />
 
-          {isZtest ? (
-            <FormField
-              control={form.control}
-              name='provider_model_id'
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('Model')}</FormLabel>
-                  <FormControl>
-                    <Combobox
-                      options={modelOptions}
-                      disabled={!group}
-                      value={field.value}
-                      onValueChange={(value) => {
-                        if (value !== null) {
-                          const code = findModel(
-                            options,
-                            providerName,
-                            value
-                          )?.code
-                          form.setValue('model_name', code ?? '', {
-                            shouldDirty: isEditMode,
-                          })
-                          field.onChange(value)
-                        }
-                      }}
-                      placeholder={
-                        group ? t('Select model') : t('Select a group')
-                      }
-                      searchPlaceholder={
-                        group ? t('Search models...') : t('Select a group')
-                      }
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-          ) : (
-            <FormField
-              control={form.control}
-              name='model_name'
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('Model')}</FormLabel>
-                  <FormControl>
-                    <Combobox
-                      options={modelOptions}
-                      disabled={!group}
-                      value={field.value}
-                      onValueChange={(value) => {
-                        field.onChange(value ?? '')
-                      }}
-                      placeholder={
-                        group
-                          ? t('Model name this gateway serves')
-                          : t('Select a group')
-                      }
-                      allowCustomValue
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-          )}
+          <FormField
+            control={form.control}
+            name='model_name'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Model')}</FormLabel>
+                <FormControl>
+                  <Combobox
+                    options={modelOptions}
+                    disabled={!group}
+                    value={field.value}
+                    onValueChange={(value) => {
+                      field.onChange(value ?? '')
+                    }}
+                    placeholder={
+                      group
+                        ? t('Model name this gateway serves')
+                        : t('Select a group')
+                    }
+                    allowCustomValue
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
 
           <FormField
             control={form.control}
@@ -450,99 +345,49 @@ export function GroupIqTargetDialog(props: GroupIqTargetDialogProps) {
             )}
           />
 
-          {isZtest && (
-            <FormField
-              control={form.control}
-              name='effort'
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('Reasoning effort')}</FormLabel>
-                  <Select
-                    items={efforts.map((effort) => ({
-                      value: effort,
-                      label: effortLabel(effort, t),
-                    }))}
-                    value={field.value}
-                    onValueChange={(value) => {
-                      if (value !== null) field.onChange(value)
-                    }}
-                  >
-                    <FormControl>
-                      <SelectTrigger className='w-full'>
-                        <SelectValue />
-                      </SelectTrigger>
-                    </FormControl>
-                    <SelectContent alignItemWithTrigger={false}>
-                      {efforts.map((effort) => (
-                        <SelectItem key={effort} value={effort}>
-                          {effortLabel(effort, t)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-          )}
-
-          <div className={isZtest ? 'grid gap-4 sm:grid-cols-2' : undefined}>
-            {isZtest && (
-              <FormField
-                control={form.control}
-                name='runs'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Attempts per check')}</FormLabel>
-                    <Select
-                      items={attempts.map((count) => ({
-                        value: String(count),
-                        label: String(count),
-                      }))}
-                      value={String(field.value)}
-                      onValueChange={(value) => {
-                        if (value !== null) field.onChange(Number(value))
-                      }}
-                    >
-                      <FormControl>
-                        <SelectTrigger className='w-full'>
-                          <SelectValue />
-                        </SelectTrigger>
-                      </FormControl>
-                      <SelectContent alignItemWithTrigger={false}>
-                        {attempts.map((count) => (
-                          <SelectItem key={count} value={String(count)}>
-                            {count}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
+          <FormField
+            control={form.control}
+            name='row_tag'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Board row tag')}</FormLabel>
+                <FormControl>
+                  <Input
+                    placeholder={t('Claude, GPT, ...')}
+                    maxLength={32}
+                    {...field}
+                  />
+                </FormControl>
+                <FormDescription>
+                  {t(
+                    'Cards with the same tag sit on the same board row. Leave empty to place by order alone.'
+                  )}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
             )}
+          />
 
-            <FormField
-              control={form.control}
-              name='interval_minutes'
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('Check interval (minutes)')}</FormLabel>
-                  <FormControl>
-                    <Input
-                      type='number'
-                      min={options?.min_interval}
-                      max={options?.max_interval}
-                      step='1'
-                      {...safeNumberFieldProps(field)}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-          </div>
+          <FormField
+            control={form.control}
+            name='interval_minutes'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Check interval (minutes)')}</FormLabel>
+                <FormControl>
+                  <Input
+                    type='number'
+                    min={options?.min_interval}
+                    max={options?.max_interval}
+                    step='1'
+                    {...safeNumberFieldProps(field)}
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+
           <fieldset className='space-y-2'>
             <legend className='text-sm font-medium'>
               {t('Scheduled check quiet hours (Beijing time)')}

@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import * as z from 'zod'
 
 import type {
-  GroupIqModel,
+  GroupIqBoardRow,
   GroupIqOptions,
   GroupIqProviderName,
   GroupIqProviderOption,
@@ -51,7 +51,7 @@ export function hasScore(run?: GroupIqRun): run is GroupIqRun {
   return !!run && run.status === 'succeeded' && run.ok + run.wrong > 0
 }
 
-/** Whether a finished check carries the detection service's own 0-100 score. ztest gives none; chanshui does. */
+/** Whether a finished check carries the detection service's own 0-100 score. A retired service gave none; chanshui does. */
 export function hasServiceScore(run?: GroupIqRun): run is GroupIqRun {
   return (
     !!run &&
@@ -130,6 +130,40 @@ export function formatTimestamp(seconds: number): string {
 /** How many earlier checks a board card draws in its strip. */
 export const HISTORY_SLOTS = 18
 
+/** How a board splits its rows: one chunk of the board's card order.
+ *  An untagged target keeps its place in the overall order as a row of its own. */
+export type BoardRowChunk = {
+  /** The tag every card in this row shares, or '' when the row is untagged. */
+  tag: string
+  rows: GroupIqBoardRow[]
+}
+
+/**
+ * Split the board's cards into rows: every tag its own row, in the order the
+ * tagged cards first appear, with untagged cards left between them as rows of
+ * their own. A row of one card is normal — a row tag exists to pull several
+ * cards together, not to promise a full row.
+ */
+export function boardRowChunks(rows: GroupIqBoardRow[]): BoardRowChunk[] {
+  const chunks: BoardRowChunk[] = []
+  const byTag = new Map<string, BoardRowChunk>()
+  for (const row of rows) {
+    const tag = row.target.row_tag ?? ''
+    if (tag === '') {
+      chunks.push({ tag, rows: [row] })
+      continue
+    }
+    let chunk = byTag.get(tag)
+    if (!chunk) {
+      chunk = { tag, rows: [] }
+      byTag.set(tag, chunk)
+      chunks.push(chunk)
+    }
+    chunk.rows.push(row)
+  }
+  return chunks
+}
+
 /** One block of a card's strip of recent checks. */
 export type HistorySlot = {
   run?: GroupIqRun
@@ -184,8 +218,8 @@ export function providerLabel(
   switch (provider) {
     case 'chanshui':
       return t('Chanshui (chanshui.dev)')
-    case 'ztest':
-      return t('Ztest (ztest.ai)')
+    case 'manxue':
+      return t('Manxue pelican ride (manxue.ai)')
   }
 }
 
@@ -290,22 +324,14 @@ export function findProvider(
   return options?.providers.find((item) => item.name === provider)
 }
 
-/** The detection service a target is checked by. A target from before there was more than one reads as ztest. */
+/** The detection service a target is checked by. ztest is retired; a legacy row naming it (or naming nothing) reads as chanshui. */
 export function providerOf(target: GroupIqTarget): GroupIqProviderName {
-  return target.provider === '' ? 'ztest' : target.provider
+  return target.provider === 'manxue' ? 'manxue' : 'chanshui'
 }
 
 /** What a target's detection service measures. An older target reads as the reasoning test. */
 export function scopeOf(target: GroupIqTarget): GroupIqScope {
   return target.scope === 'audit' ? 'audit' : 'reasoning'
-}
-
-/** The attempt counts a detection service accepts. ztest accepts a short list, not a range; a service that decides its own attempts has none, which is an empty list and not a missing one. The fallback is only for before the options have loaded. */
-export function runChoices(
-  provider: GroupIqProviderOption | undefined
-): number[] {
-  if (provider) return provider.run_choices
-  return [1, 3, 5]
 }
 
 /** The service a new target starts on, and the first one listed when the options have not loaded. */
@@ -322,15 +348,11 @@ export function providerFormDefaults(
   providerName: GroupIqProviderName
 ): Pick<
   GroupIqTargetInput,
-  'provider_model_id' | 'model_name' | 'effort' | 'runs' | 'provider_endpoint'
+  'model_name' | 'provider_endpoint'
 > {
   const provider = findProvider(options, providerName)
-  const choices = runChoices(provider)
   return {
-    provider_model_id: '',
     model_name: '',
-    effort: '',
-    runs: choices.includes(3) ? 3 : (choices[0] ?? 0),
     provider_endpoint: provider?.address ?? '',
   }
 }
@@ -348,6 +370,7 @@ export function defaultTargetInput(
     quiet_start: '02:00',
     quiet_end: '08:00',
     interval_minutes: 60,
+    row_tag: '',
     ...providerFormDefaults(options, provider),
   }
 }
@@ -359,26 +382,13 @@ export function targetToInput(target: GroupIqTarget): GroupIqTargetInput {
     icon: target.icon || target.vendor_icon || '',
     provider: providerOf(target),
     scope: scopeOf(target),
-    provider_model_id: target.provider_model_id,
     model_name: target.model_name,
-    effort: target.effort,
-    runs: target.runs,
     quiet_start: target.quiet_start ?? '02:00',
     quiet_end: target.quiet_end ?? '08:00',
     interval_minutes: target.interval_minutes,
     provider_endpoint: target.provider_endpoint,
+    row_tag: target.row_tag ?? '',
   }
-}
-
-/** Find the model entry behind a target, for its display name and efforts. */
-export function findModel(
-  options: GroupIqOptions | undefined,
-  providerName: GroupIqProviderName,
-  providerModelId: string
-): GroupIqModel | undefined {
-  return findProvider(options, providerName)?.models.find(
-    (item) => item.provider_model_id === providerModelId
-  )
 }
 
 export function createTargetSchema(
@@ -398,16 +408,14 @@ export function createTargetSchema(
     .object({
       icon: z.string().trim().max(128),
       group: z.string().trim().min(1, t('Group is required')),
-      provider: z.enum(['chanshui', 'ztest']),
+      provider: z.enum(['chanshui', 'manxue']),
       scope: z.enum(['reasoning', 'audit']),
-      provider_model_id: z.string(),
-      // chanshui sends the model name to this gateway as given; ztest names
-      // the model by its own id and leaves this empty in the form.
+      // chanshui sends the model name to this gateway as given.
       model_name: z.string().trim(),
-      effort: z.string(),
-      runs: z.coerce.number().int(),
       quiet_start: clock,
       quiet_end: clock,
+      // A free label; trimmed by the form and checked again on the server.
+      row_tag: z.string().trim().max(32, t('Row tag is too long')),
       interval_minutes: z.coerce
         .number()
         .int(t('Enter a whole number'))
@@ -425,34 +433,6 @@ export function createTargetSchema(
           path: ['scope'],
           message: t('This detection service cannot measure that'),
         })
-      }
-      if (values.provider === 'ztest') {
-        if (!values.provider_model_id) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['provider_model_id'],
-            message: t('Model is required'),
-          })
-        }
-        if (!values.effort) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['effort'],
-            message: t('Reasoning effort is required'),
-          })
-        }
-        const choices = runChoices(provider)
-        const runsMessage = t('Attempts per check must be one of {{choices}}', {
-          choices: choices.join(', '),
-        })
-        if (!choices.includes(values.runs)) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['runs'],
-            message: runsMessage,
-          })
-        }
-        return
       }
       if (values.model_name === '') {
         ctx.addIssue({

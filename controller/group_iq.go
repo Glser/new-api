@@ -25,28 +25,17 @@ const (
 	groupIQMaxIntervalMinutes = 60 * 24 * 30
 )
 
-// groupIQRunChoiceLabels spells the accepted attempt counts for messages.
-func groupIQRunChoiceLabels() []string {
-	labels := make([]string, 0, len(service.GroupIQRunChoices))
-	for _, runs := range service.GroupIQRunChoices {
-		labels = append(labels, strconv.Itoa(runs))
-	}
-	return labels
-}
-
 // groupIQTargetRequest is the body of a create or update.
 type groupIQTargetRequest struct {
 	Icon             *string `json:"icon" binding:"omitempty,max=128"`
 	Group            string  `json:"group"`
 	Provider         string  `json:"provider"`
 	Scope            string  `json:"scope"`
-	ProviderModelID  string  `json:"provider_model_id"`
 	ModelName        string  `json:"model_name"`
-	Effort           string  `json:"effort"`
-	Runs             int     `json:"runs"`
 	IntervalMinutes  int     `json:"interval_minutes"`
 	QuietStart       *string `json:"quiet_start"`
 	QuietEnd         *string `json:"quiet_end"`
+	RowTag           *string `json:"row_tag"`
 	ProviderEndpoint string  `json:"provider_endpoint"`
 }
 
@@ -54,10 +43,10 @@ type groupIQTargetRequest struct {
 // what a target asks of it.
 func groupIQProviderScopeOffered(provider, scope string) bool {
 	switch provider {
-	case model.GroupIQProviderZtest:
-		return scope == model.GroupIQScopeReasoning
 	case model.GroupIQProviderChanshui:
 		return scope == model.GroupIQScopeReasoning || scope == model.GroupIQScopeAudit
+	case model.GroupIQProviderManxue:
+		return scope == model.GroupIQScopeReasoning
 	}
 	return false
 }
@@ -81,6 +70,15 @@ func validateGroupIQTarget(request *groupIQTargetRequest, previousGroup string) 
 			return common.NewMessage("Enter a time in HH:MM format")
 		}
 	}
+	// The row tag is a free label; it only has to be short enough to sit on
+	// a card and to fit its column.
+	if request.RowTag != nil {
+		trimmed := strings.TrimSpace(*request.RowTag)
+		if len(trimmed) > 32 {
+			return common.NewMessage("Row tag is too long")
+		}
+		request.RowTag = &trimmed
+	}
 	request.Group = strings.TrimSpace(request.Group)
 	request.ModelName = strings.TrimSpace(request.ModelName)
 	if request.Group == "" {
@@ -95,33 +93,20 @@ func validateGroupIQTarget(request *groupIQTargetRequest, previousGroup string) 
 	if request.Group != previousGroup && !service.GroupIQGroupUsableByRoot(request.Group) {
 		return common.NewMessage("The root account cannot use this group, so it cannot be checked")
 	}
-	// The detection service is one of the built-in ones, never an address: the
-	// services speak different APIs, so an address alone could not be called.
+	// The detection service is one this gateway knows, never an address: a
+	// service speaks its own API, so an address alone could not be called.
 	if !model.IsGroupIQProvider(request.Provider) {
 		return common.NewMessage("Unknown detection service")
 	}
 	if !groupIQProviderScopeOffered(request.Provider, request.Scope) {
 		return common.NewMessage("This detection service cannot measure that")
 	}
-	if request.Provider == model.GroupIQProviderZtest {
-		item, ok := service.FindGroupIQModel(request.ProviderModelID)
-		if !ok {
-			return common.NewMessage("This model cannot be checked")
-		}
-		if !strings.Contains(","+strings.Join(item.Efforts, ",")+",", ","+request.Effort+",") {
-			return common.NewMessage("Reasoning effort is not supported for this model")
-		}
-		if !service.IsGroupIQRunChoice(request.Runs) {
-			return common.NewMessage("Attempts per check must be one of {{choices}}", map[string]any{"choices": strings.Join(groupIQRunChoiceLabels(), ", ")})
-		}
-	} else {
-		// chanshui sends the model name to this gateway as given. It is not
-		// checked against the gateway's model list: a group may serve a model
-		// under a name of its own, and a check of a name nothing serves simply
-		// fails and says so. It has to be a name, and one that fits the row.
-		if request.ModelName == "" || len(request.ModelName) > 255 {
-			return common.NewMessage("Model is required")
-		}
+	// The service sends the model name to this gateway as given. It is not
+	// checked against the gateway's model list: a group may serve a model
+	// under a name of its own, and a check of a name nothing serves simply
+	// fails and says so. It has to be a name, and one that fits the row.
+	if request.ModelName == "" || len(request.ModelName) > 255 {
+		return common.NewMessage("Model is required")
 	}
 	if request.IntervalMinutes < groupIQMinIntervalMinutes || request.IntervalMinutes > groupIQMaxIntervalMinutes {
 		return common.NewMessage("Check interval must be between {{min}} and {{max}} minutes", map[string]any{
@@ -234,12 +219,8 @@ type groupIQProviderOption struct {
 	Name    string   `json:"name"`
 	Address string   `json:"address"`
 	Scopes  []string `json:"scopes"`
-	// Models is empty for a service that takes any model name.
-	Models []service.GroupIQModel `json:"models"`
-	// RunChoices is empty for a service that decides the attempts itself.
-	RunChoices []int `json:"run_choices"`
-	// Efforts is empty for a service that has no reasoning-effort setting.
-	Efforts []string `json:"efforts"`
+	// Models is empty: the service takes any model name.
+	Models []string `json:"models"`
 }
 
 // GetGroupIQOptions returns what the configuration form needs: the detection
@@ -262,17 +243,10 @@ func GetGroupIQOptions(c *gin.Context) {
 	providers := make([]groupIQProviderOption, 0, len(model.GroupIQProviders))
 	for _, name := range model.GroupIQProviders {
 		option := groupIQProviderOption{
-			Name:       name,
-			Address:    service.GroupIQProviderAddress(name),
-			Scopes:     groupIQProviderScopes(name),
-			Models:     []service.GroupIQModel{},
-			RunChoices: []int{},
-			Efforts:    []string{},
-		}
-		if name == model.GroupIQProviderZtest {
-			option.Models = service.GroupIQModels
-			option.RunChoices = service.GroupIQRunChoices
-			option.Efforts = groupIQDistinctEfforts(service.GroupIQModels)
+			Name:    name,
+			Address: service.GroupIQProviderAddress(name),
+			Scopes:  groupIQProviderScopes(name),
+			Models:  []string{},
 		}
 		providers = append(providers, option)
 	}
@@ -280,7 +254,6 @@ func GetGroupIQOptions(c *gin.Context) {
 		"default_provider": model.GroupIQProviders[0],
 		"default_scope":    model.GroupIQScopeReasoning,
 		"providers":        providers,
-		"question_id":      service.GroupIQReasoningQuestion,
 		"min_interval":     groupIQMinIntervalMinutes,
 		"max_interval":     groupIQMaxIntervalMinutes,
 		"gateway_address":  operation_setting.GroupIQGatewayAddress(),
@@ -300,23 +273,8 @@ func groupIQProviderScopes(provider string) []string {
 	return scopes
 }
 
-// groupIQDistinctEfforts lists the reasoning efforts any checkable model
-// accepts, in the order they first appear.
-func groupIQDistinctEfforts(models []service.GroupIQModel) []string {
-	efforts := make([]string, 0)
-	for _, item := range models {
-		for _, effort := range item.Efforts {
-			if !slices.Contains(efforts, effort) {
-				efforts = append(efforts, effort)
-			}
-		}
-	}
-	return efforts
-}
-
 // applyGroupIQTargetRequest copies a validated request onto a target. The
-// model is recorded both ways the services name it: ztest by its own id and
-// the gateway name that goes with it, chanshui by the gateway name alone.
+// model is recorded by the gateway name alone, which is what the service sends.
 func applyGroupIQTargetRequest(target *model.GroupIQTarget, request *groupIQTargetRequest) {
 	if request.Icon != nil {
 		target.Icon = strings.TrimSpace(*request.Icon)
@@ -326,22 +284,16 @@ func applyGroupIQTargetRequest(target *model.GroupIQTarget, request *groupIQTarg
 	target.Provider = request.Provider
 	target.Scope = request.Scope
 	target.ProviderEndpoint = request.ProviderEndpoint
-	target.ProviderModelID = request.ProviderModelID
+	target.ProviderModelID = ""
 	target.ModelName = request.ModelName
-	if request.Provider == model.GroupIQProviderZtest {
-		if item, ok := service.FindGroupIQModel(request.ProviderModelID); ok {
-			target.ModelName = item.Code
-		}
-	} else {
-		target.ProviderModelID = ""
-	}
-	target.Effort = request.Effort
-	target.Runs = request.Runs
 	if request.QuietStart != nil {
 		target.QuietStart = *request.QuietStart
 	}
 	if request.QuietEnd != nil {
 		target.QuietEnd = *request.QuietEnd
+	}
+	if request.RowTag != nil {
+		target.RowTag = *request.RowTag
 	}
 	target.IntervalMinutes = request.IntervalMinutes
 }
@@ -409,6 +361,43 @@ func SetGroupIQTargetEnabled(c *gin.Context) {
 		return
 	}
 	if err := model.DB.Model(&model.GroupIQTarget{}).Where("id = ?", id).Update("enabled", request.Enabled).Error; err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, nil)
+}
+
+// ReorderGroupIQTargets writes the order an administrator dragged the board's
+// cards into. The ids must name every target and nothing else, so a client
+// cannot drop or smuggle rows through a reorder.
+func ReorderGroupIQTargets(c *gin.Context) {
+	var request struct {
+		IDs []int `json:"ids"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	targets, err := model.ListGroupIQTargets()
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	existing := make(map[int]bool, len(targets))
+	for _, target := range targets {
+		existing[target.Id] = true
+	}
+	if len(request.IDs) != len(existing) {
+		common.ApiError(c, common.NewMessage("The order must list every detection target once"))
+		return
+	}
+	for _, id := range request.IDs {
+		if !existing[id] {
+			common.ApiError(c, common.NewMessage("The order must list every detection target once"))
+			return
+		}
+	}
+	if err := model.ReorderGroupIQTargets(request.IDs); err != nil {
 		common.ApiError(c, err)
 		return
 	}

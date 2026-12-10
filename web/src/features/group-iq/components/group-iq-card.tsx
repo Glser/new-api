@@ -21,7 +21,6 @@ import { useTranslation } from 'react-i18next'
 
 import { StatusBadge, type StatusVariant } from '@/components/status-badge'
 import { Card } from '@/components/ui/card'
-import { Separator } from '@/components/ui/separator'
 import { TooltipHint } from '@/components/ui/tooltip'
 import { PriceDiscountHint } from '@/features/pricing/components/price-discount'
 import {
@@ -30,7 +29,7 @@ import {
 } from '@/features/pricing/lib/usd-price'
 import { getLobeIcon } from '@/lib/lobe-icon'
 
-import { healthLabel, healthOf, scopeOf, type GroupIqHealth } from '../lib'
+import { healthLabel, healthOf, type GroupIqHealth } from '../lib'
 import type { GroupIqBoardRow } from '../types'
 import { GroupIqHistoryStrip } from './group-iq-history-strip'
 import { GroupIqMetrics } from './group-iq-metrics'
@@ -40,21 +39,6 @@ const healthVariant: Record<GroupIqHealth, StatusVariant> = {
   degraded: 'warning',
   down: 'danger',
   'no-data': 'neutral',
-}
-
-function effortLabel(effort: string, t: (key: string) => string): string {
-  switch (effort) {
-    case 'low':
-      return t('Low')
-    case 'medium':
-      return t('Medium')
-    case 'high':
-      return t('High')
-    case 'xhigh':
-      return t('Extra high')
-    default:
-      return effort
-  }
 }
 
 /**
@@ -87,7 +71,6 @@ export function GroupIqCard(props: GroupIqCardProps) {
   const { row } = props
   const { target, run } = props.row
   const icon = target.icon || target.vendor_icon
-  const isAudit = scopeOf(target) === 'audit'
   const usdOfficial = target.price_currency === 'USD'
   const discount =
     target.group_ratio == null
@@ -98,7 +81,7 @@ export function GroupIqCard(props: GroupIqCardProps) {
     <Card
       size='sm'
       data-slot='group-iq-card'
-      className='ring-foreground/10 min-w-0 gap-3'
+      className='ring-foreground/10 group/giq-card min-w-0 gap-3'
     >
       {/* What is checked, and how it stands */}
       <div className='flex items-start gap-3 px-4 pt-1'>
@@ -132,24 +115,19 @@ export function GroupIqCard(props: GroupIqCardProps) {
               </span>
             </PriceDiscountHint>
           )}
-          {(target.effort || isAudit) && (
-            <div className='text-muted-foreground mt-0.5 flex flex-wrap items-center gap-1.5 text-xs'>
-              {target.effort && <span>{effortLabel(target.effort, t)}</span>}
-              {target.effort && isAudit && (
-                <Separator orientation='vertical' className='h-3' />
-              )}
-              {isAudit && <span>{t('Full audit')}</span>}
-            </div>
-          )}
         </div>
         <GroupIqCardStatus row={row} />
       </div>
 
-      {target.group_description && (
-        <p className='text-muted-foreground ps-5.5 pe-4 text-sm leading-5 wrap-anywhere whitespace-pre-line'>
-          {t(target.group_description)}
+      {/* Two description lines are reserved on every card, so cards without
+          one are as tall as the rest; more is cut off and read on hover. */}
+      <TooltipHint
+        content={target.group_description ? t(target.group_description) : undefined}
+      >
+        <p className='text-muted-foreground ps-5.5 pe-4 text-sm leading-5 wrap-anywhere line-clamp-2 min-h-10 whitespace-pre-line'>
+          {target.group_description ? t(target.group_description) : ''}
         </p>
-      )}
+      </TooltipHint>
 
       <div className='px-4'>
         <GroupIqMetrics target={target} run={run} />

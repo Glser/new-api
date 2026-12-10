@@ -72,12 +72,15 @@ export function GroupIqRunSummary({ run }: { run: GroupIqRun }) {
 
 function DetailedReportLink({ run }: { run: GroupIqRun }) {
   const { t } = useTranslation()
+  // Only chanshui has a report page to link to; manxue's records are not
+  // public, and a retired service's ids resolve nowhere.
   const isChanshui = run.provider === 'chanshui'
-  const reportId = isChanshui ? run.provider_report_id : undefined
+  if (!isChanshui) return null
+  const reportId = run.provider_report_id
   const id = reportId || run.provider_record_id?.trim()
   if (!id) return null
 
-  const legacyAudit = isChanshui && !reportId
+  const legacyAudit = !reportId
   const label = legacyAudit
     ? t('Raw result (JSON)')
     : t('Detailed detection report')
@@ -92,12 +95,9 @@ function DetailedReportLink({ run }: { run: GroupIqRun }) {
   }
 
   const encoded = encodeURIComponent(id)
-  let reportUrl = `https://ztest.ai/iq/r/${encoded}`
-  if (reportId) {
-    reportUrl = `https://chanshui.dev/history?id=${encoded}`
-  } else if (legacyAudit) {
-    reportUrl = `https://chanshui.dev/api/v1/audits/${encoded}`
-  }
+  const reportUrl = legacyAudit
+    ? `https://chanshui.dev/api/v1/audits/${encoded}`
+    : `https://chanshui.dev/history?id=${encoded}`
   return (
     <a
       href={reportUrl}
@@ -117,22 +117,12 @@ export function GroupIqRunDetails({ run }: { run: GroupIqRun }) {
   const reason = failureReason(run)
   const metrics = [
     {
-      label:
-        run.provider === 'chanshui'
-          ? t('Reasoning questions correct')
-          : t('Correct'),
+      label: t('Reasoning questions correct'),
       value: graded > 0 ? [run.ok, graded].join(' / ') : null,
     },
     {
       label: t('Total tokens'),
       value: run.tokens > 0 ? formatTokens(run.tokens) : null,
-    },
-    {
-      label: t('Median reasoning tokens'),
-      value:
-        run.provider !== 'chanshui' && run.reasoning_tokens > 0
-          ? formatTokens(run.reasoning_tokens)
-          : null,
     },
     {
       label: t('Latency'),

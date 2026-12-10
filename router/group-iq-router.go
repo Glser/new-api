@@ -35,6 +35,7 @@ var groupIQPermissionRoutes = []permissionRoute{
 	{method: http.MethodPost, path: "/", permission: authz.GroupIQWrite, handler: controller.AddGroupIQTarget},
 	{method: http.MethodGet, path: "/:id/runs", permission: authz.GroupIQRead, handler: controller.GetGroupIQRuns},
 	{method: http.MethodPost, path: "/:id/check", permission: authz.GroupIQOperate, handler: controller.TriggerGroupIQCheck},
+	{method: http.MethodPut, path: "/order", permission: authz.GroupIQWrite, handler: controller.ReorderGroupIQTargets},
 	{method: http.MethodPut, path: "/:id/enabled", permission: authz.GroupIQWrite, handler: controller.SetGroupIQTargetEnabled},
 	{method: http.MethodPut, path: "/:id", permission: authz.GroupIQWrite, handler: controller.UpdateGroupIQTarget},
 	{method: http.MethodDelete, path: "/:id", permission: authz.GroupIQWrite, handler: controller.DeleteGroupIQTarget},
