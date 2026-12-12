@@ -55,6 +55,33 @@ func groupIQProviderScopeOffered(provider, scope string) bool {
 	return false
 }
 
+// validateGroupIQCardFields checks what belongs to a card and not to one
+// check: its quiet hours and its row tag. Each is trimmed in place, and a
+// field the request leaves out (nil) is kept as it is. It is its own step
+// because a card's fields are also sent on their own, once for a group that
+// is saved as a set of checks; the rest of a check is not asked of them.
+func validateGroupIQCardFields(request *groupIQTargetRequest) error {
+	for _, clock := range []*string{request.QuietStart, request.QuietEnd} {
+		if clock == nil {
+			continue
+		}
+		parsed, err := time.Parse("15:04", *clock)
+		if err != nil || parsed.Format("15:04") != *clock {
+			return common.NewMessage("Enter a time in HH:MM format")
+		}
+	}
+	// The row tag is a free label; it only has to be short enough to sit on a
+	// row heading and to fit its column.
+	if request.RowTag != nil {
+		trimmed := strings.TrimSpace(*request.RowTag)
+		if len(trimmed) > 32 {
+			return common.NewMessage("Row tag is too long")
+		}
+		request.RowTag = &trimmed
+	}
+	return nil
+}
+
 // validateGroupIQTarget checks a target on the server. Every value is
 // re-checked here: a crafted request must not install a check against a group
 // that does not exist, a model the provider cannot test, or an arbitrary host.
@@ -65,23 +92,8 @@ func groupIQProviderScopeOffered(provider, scope string) bool {
 // after the target was created, and the target must stay editable to be paused
 // or removed.
 func validateGroupIQTarget(request *groupIQTargetRequest, previousGroup string) error {
-	for _, clock := range []*string{request.QuietStart, request.QuietEnd} {
-		if clock == nil {
-			continue
-		}
-		parsed, err := time.Parse("15:04", *clock)
-		if err != nil || parsed.Format("15:04") != *clock {
-			return common.NewMessage("Enter a time in HH:MM format")
-		}
-	}
-	// The row tag is a free label; it only has to be short enough to sit on
-	// a card and to fit its column.
-	if request.RowTag != nil {
-		trimmed := strings.TrimSpace(*request.RowTag)
-		if len(trimmed) > 32 {
-			return common.NewMessage("Row tag is too long")
-		}
-		request.RowTag = &trimmed
+	if err := validateGroupIQCardFields(request); err != nil {
+		return err
 	}
 	request.Group = strings.TrimSpace(request.Group)
 	request.ModelName = strings.TrimSpace(request.ModelName)
@@ -363,12 +375,20 @@ func UpdateGroupIQTarget(c *gin.Context) {
 // the group and all of its checks, and the group ends up with exactly those,
 // so that turning mixed checking on adds checks and turning it off removes
 // them, each in one step that cannot stop halfway. A check that carries an
-// id is the one already there; one without is new. The card's icon and row
-// tag are those of the first check.
+// id is the one already there; one without is new.
+//
+// What belongs to the card and not to one check (its icon, its row tag and
+// its quiet hours) is sent once, at the top of the request beside the group,
+// and is written onto every check of the group. A field left out of the
+// request keeps what the card has.
 func SaveGroupIQChecks(c *gin.Context) {
 	var request struct {
-		Group  string                 `json:"group"`
-		Checks []groupIQTargetRequest `json:"checks"`
+		Group      string                 `json:"group"`
+		Icon       *string                `json:"icon"`
+		QuietStart *string                `json:"quiet_start"`
+		QuietEnd   *string                `json:"quiet_end"`
+		RowTag     *string                `json:"row_tag"`
+		Checks     []groupIQTargetRequest `json:"checks"`
 	}
 	if err := c.ShouldBindJSON(&request); err != nil {
 		common.ApiError(c, err)
@@ -379,6 +399,18 @@ func SaveGroupIQChecks(c *gin.Context) {
 		common.ApiErrorMsg(c, "a group and at least one check are required")
 		return
 	}
+	// The card's own fields are checked once, by the rule a check is saved by.
+	card := groupIQTargetRequest{
+		Group:      request.Group,
+		Icon:       request.Icon,
+		QuietStart: request.QuietStart,
+		QuietEnd:   request.QuietEnd,
+		RowTag:     request.RowTag,
+	}
+	if err := validateGroupIQCardFields(&card); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	checks := make([]*model.GroupIQTarget, 0, len(request.Checks))
 	named := make(map[string]struct{}, len(request.Checks))
 	for i := range request.Checks {
@@ -386,6 +418,12 @@ func SaveGroupIQChecks(c *gin.Context) {
 		// Every check is of the group being saved, and is checked as a new
 		// check of it is: the group is not being moved.
 		item.Group = request.Group
+		// The card's fields go onto each check, so that each is saved with
+		// them and the checks of a group cannot come to differ.
+		item.Icon = card.Icon
+		item.QuietStart = card.QuietStart
+		item.QuietEnd = card.QuietEnd
+		item.RowTag = card.RowTag
 		if err := validateGroupIQTarget(item, request.Group); err != nil {
 			common.ApiError(c, err)
 			return

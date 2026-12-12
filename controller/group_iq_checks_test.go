@@ -389,3 +389,75 @@ func TestReorderGroupIQTargetsSavesTheOrderWithChangedTags(t *testing.T) {
 	assert.Equal(t, "Claude@1 GPT@2", before)
 	_ = before
 }
+
+// The edit dialog sends what belongs to the card (its icon, its row tag and
+// its quiet hours) once, at the top of the request beside the group, and not
+// on each check. The handler used to read them off each check, found none,
+// and answered success with nothing saved: a row tag could not be set at all.
+func TestSaveGroupIQChecksSavesTheCardFieldsSentBesideTheGroup(t *testing.T) {
+	setupGroupIQChecks(t)
+	router := groupChecksRouter()
+	card := func(rowTag string) map[string]any {
+		return map[string]any{
+			"group": "vip", "icon": "anthropic", "quiet_start": "03:00", "quiet_end": "09:00", "row_tag": rowTag,
+			"checks": []map[string]any{
+				checkBody(0, "manxue", "model-a"),
+				checkBody(0, "chanshui", "model-b"),
+			},
+		}
+	}
+	read := func() []*model.GroupIQTarget {
+		var saved []*model.GroupIQTarget
+		require.NoError(t, model.DB.Where("? = ?", clause.Column{Name: "group"}, "vip").Order("id asc").Find(&saved).Error)
+		return saved
+	}
+
+	// Made with the card's fields: every check of the group carries them.
+	made, saved := saveChecks(t, router, card(" GPT "))
+	require.NotNil(t, saved, made.Body.String())
+	require.Len(t, saved, 2)
+	for _, target := range read() {
+		assert.Equal(t, "GPT", target.RowTag, "the row tag is saved on each check, trimmed")
+		assert.Equal(t, "anthropic", target.Icon)
+		assert.Equal(t, "03:00", target.QuietStart)
+		assert.Equal(t, "09:00", target.QuietEnd)
+	}
+
+	// Edited, with the card's fields: they change, on every check.
+	ids := []int{saved[0].Id, saved[1].Id}
+	edited := card("Claude")
+	edited["icon"] = "claude"
+	edited["checks"] = []map[string]any{checkBody(ids[0], "manxue", "model-a"), checkBody(ids[1], "chanshui", "model-b")}
+	recorder, _ := saveChecks(t, router, edited)
+	require.Contains(t, recorder.Body.String(), `"success":true`, recorder.Body.String())
+	for _, target := range read() {
+		assert.Equal(t, "Claude", target.RowTag)
+		assert.Equal(t, "claude", target.Icon)
+	}
+
+	// A request that leaves the card's fields out keeps what the card has:
+	// a client that only changes a check must not empty its card.
+	onlyChecks := map[string]any{
+		"group":  "vip",
+		"checks": []map[string]any{checkBody(ids[0], "manxue", "model-a"), checkBody(ids[1], "chanshui", "model-b")},
+	}
+	recorder, _ = saveChecks(t, router, onlyChecks)
+	require.Contains(t, recorder.Body.String(), `"success":true`, recorder.Body.String())
+	for _, target := range read() {
+		assert.Equal(t, "Claude", target.RowTag, "a field left out is kept")
+		assert.Equal(t, "claude", target.Icon)
+		assert.Equal(t, "03:00", target.QuietStart)
+	}
+
+	// The card's fields are checked by the rule a check is saved by, and a
+	// refused one saves nothing: the checks of the request are not made.
+	longTag := card(strings.Repeat("x", 33))
+	recorder, refused := saveChecks(t, router, longTag)
+	assert.Nil(t, refused)
+	assert.Contains(t, recorder.Body.String(), "Row tag is too long", recorder.Body.String())
+	badClock := card("Claude")
+	badClock["quiet_start"] = "25:00"
+	recorder, refused = saveChecks(t, router, badClock)
+	assert.Nil(t, refused)
+	assert.Contains(t, recorder.Body.String(), "Enter a time in HH:MM format", recorder.Body.String())
+}
