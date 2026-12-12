@@ -100,7 +100,7 @@ func groupIqTargetsForPass(payload groupIQTaskPayload) ([]*model.GroupIQTarget, 
 		if err != nil {
 			return nil, err
 		}
-		return targets[:min(len(targets), groupIQMaxPerPass)], nil
+		return model.OneDueTargetPerGroup(targets)[:min(len(targets), groupIQMaxPerPass)], nil
 	}
 	var targets []*model.GroupIQTarget
 	err := model.DB.Where("enabled = ?", true).Order("id asc").Find(&targets).Error
@@ -167,7 +167,8 @@ func runGroupIQPass(ctx context.Context, payload groupIQTaskPayload, manualKey s
 // interval does not check it twice. A typed-in key, when given, is used for
 // this check alone; the run records only that one was used.
 func checkGroupIQTarget(ctx context.Context, target *model.GroupIQTarget, manual bool, manualKey string) string {
-	started, err := model.MarkGroupIQTargetRunStart(target.Id, manual)
+	startedAt := common.GetTimestamp()
+	started, err := model.MarkGroupIQTargetRunStart(target, manual, startedAt)
 	if err != nil {
 		return model.GroupIQRunStatusFailed
 	}
@@ -237,7 +238,7 @@ func checkGroupIQTarget(ctx context.Context, target *model.GroupIQTarget, manual
 	if err := model.InsertGroupIQRun(run); err != nil {
 		common.SysError(common.LogText("group iq: failed to save run for target %d", target.Id))
 	}
-	if err := model.MarkGroupIQTargetRunEnd(target.Id, outcome.Status); err != nil {
+	if err := model.MarkGroupIQRunEnd(target, outcome.Status); err != nil {
 		common.SysError(common.LogText("group iq: failed to update target %d", target.Id))
 	}
 	return outcome.Status

@@ -16,8 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { DragEndEvent } from '@dnd-kit/core'
 import { HeartPulse } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { useRef, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { EmptyState } from '@/components/empty-state'
@@ -25,7 +26,14 @@ import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 
 import { useGroupIqBoard } from '../hooks/use-group-iq-board'
-import { boardRowChunks } from '../lib'
+import {
+  boardRowChunks,
+  cardDragId,
+  cardDroppedOn,
+  dropOnCard,
+  type CardDrop,
+  type CardRect,
+} from '../lib'
 import type { GroupIqBoardRow } from '../types'
 import { GroupIqCard } from './group-iq-card'
 import { SortableCard, SortableCardGrid } from './group-iq-sortable'
@@ -36,12 +44,13 @@ type GroupIqBoardProps = {
   isLoading?: boolean
   isError?: boolean
   onRetry?: () => void
-  /** The controls of one card, for an administrator. */
+  /** The controls of a group's checking, for an administrator. */
   renderCardActions?: (row: GroupIqBoardRow) => ReactNode
   emptyState?: ReactNode
   /** Whether the cards may be dragged into a new saved order. */
   canSort?: boolean
-  onReorder?: (ids: number[]) => void
+  /** A drag that ended on another card: the new order of every card, and the tags that changed with it, by card. */
+  onReorder?: (ids: number[], tags: Map<number, string>) => void
 }
 
 // items-start keeps every card at its own height, so opening the run details
@@ -49,7 +58,7 @@ type GroupIqBoardProps = {
 const CARD_GRID_CLASSNAME =
   'grid items-start gap-4 [grid-template-columns:repeat(auto-fill,minmax(min(100%,24rem),1fr))]'
 
-/** The board as rows of cards: one row per row tag, one card per group. */
+/** The board as rows of cards, one row per tag and one card per group, in the saved order. */
 export function GroupIqBoard(props: GroupIqBoardProps) {
   const { t } = useTranslation()
   const boardQuery = useGroupIqBoard({ enabled: props.rows === undefined })
@@ -59,6 +68,9 @@ export function GroupIqBoard(props: GroupIqBoardProps) {
   const isError = props.rows === undefined ? boardQuery.isError : props.isError
   const retry = props.rows === undefined ? boardQuery.refetch : props.onRetry
   const canSort = (props.canSort ?? false) && props.onReorder != null
+  // The board's own element, to read where the cards are when a drag ends.
+  // It is made before the early returns below: a hook is called every time.
+  const boardRef = useRef<HTMLDivElement>(null)
 
   if (isLoading) {
     return <LoadingState message={t('Loading detection results...')} />
@@ -84,14 +96,15 @@ export function GroupIqBoard(props: GroupIqBoardProps) {
       )
     )
   }
-  // Dragging reorders the board's flat list; the split into rows below only
-  // lays the cards out, so a card dragged anywhere keeps its row tag and
-  // rejoins its row wherever in the order it lands.
+  // The cards are laid out in rows by tag, each row headed by its tag. A drag
+  // runs over the whole board, which is one list: the card let go in another
+  // row is put there in the order and takes that row's tag, so it is still
+  // on that row when the board is read again.
   const chunks = boardRowChunks(rows)
-  const grid = (
-    <div className='flex flex-col gap-4'>
+  const board = (
+    <div ref={boardRef} className='flex flex-col gap-4'>
       {chunks.map((chunk) => (
-        <div key={chunk.tag || `untagged-${chunk.rows[0]?.target.id}`}>
+        <div key={chunk.tag || 'untagged'}>
           {chunk.tag && (
             <div className='text-muted-foreground mb-2 text-xs font-medium'>
               {chunk.tag}
@@ -100,13 +113,13 @@ export function GroupIqBoard(props: GroupIqBoardProps) {
           <div className={CARD_GRID_CLASSNAME}>
             {chunk.rows.map((row) => (
               <SortableCard
-                key={row.target.id}
-                id={row.target.id}
+                key={row.group}
+                id={cardDragId(row)}
                 canDrag={canSort}
               >
                 <GroupIqCard
                   row={row}
-                  actions={props.renderCardActions?.(row)}
+                  renderCardActions={props.renderCardActions}
                 />
               </SortableCard>
             ))}
@@ -116,14 +129,75 @@ export function GroupIqBoard(props: GroupIqBoardProps) {
     </div>
   )
   if (!canSort || !props.onReorder) {
-    return grid
+    return board
+  }
+  const handleDrop = (event: DragEndEvent) => {
+    const draggedId = Number(event.active.id)
+    // A drag by keyboard moves one place at a time and the library knows
+    // those places, so its own answer is taken. A drag by pointer is read
+    // from the page, see whereItWasLetGo.
+    let drop: CardDrop | undefined
+    if (isPointerEvent(event.activatorEvent)) {
+      drop = whereItWasLetGo(event, boardRef.current)
+    }
+    if (!drop) {
+      // Let go by keyboard over nothing is a drag that did not go anywhere.
+      if (!event.over) return
+      drop = { ontoId: Number(event.over.id), half: 'before' }
+    }
+    const { order, tags } = dropOnCard(rows, draggedId, drop.ontoId, drop.half)
+    props.onReorder?.(order.map(cardDragId), tags)
   }
   return (
-    <SortableCardGrid
-      ids={rows.map((row) => row.target.id)}
-      onReorder={props.onReorder}
-    >
-      {grid}
+    <SortableCardGrid ids={rows.map(cardDragId)} onDrop={handleDrop}>
+      {board}
     </SortableCardGrid>
   )
+}
+
+function isPointerEvent(event: Event): event is PointerEvent {
+  return typeof PointerEvent !== 'undefined' && event instanceof PointerEvent
+}
+
+/**
+ * Where a dragged card was let go, read from the page at that moment: every
+ * card as it stood before the drag, and the dragged card as it stands now.
+ * The dragged one is following the pointer, so the distance it has travelled
+ * is taken off its rectangle to get the place it came from.
+ */
+function whereItWasLetGo(
+  event: DragEndEvent,
+  board: HTMLDivElement | null
+): CardDrop | undefined {
+  if (!board) return undefined
+  const draggedId = Number(event.active.id)
+  const { delta } = event
+  const cards: CardRect[] = []
+  let draggedNow: CardRect | undefined
+  for (const element of board.querySelectorAll<HTMLElement>('[data-drag-id]')) {
+    const id = Number(element.dataset.dragId)
+    const rect = element.getBoundingClientRect()
+    const card: CardRect = {
+      id,
+      left: rect.left,
+      top: rect.top,
+      right: rect.right,
+      bottom: rect.bottom,
+    }
+    if (id === draggedId) {
+      draggedNow = card
+      cards.push({
+        ...card,
+        left: card.left - delta.x,
+        top: card.top - delta.y,
+        right: card.right - delta.x,
+        bottom: card.bottom - delta.y,
+      })
+    } else {
+      cards.push(card)
+    }
+  }
+  // The dragged card has to be on the board to say where it was let go.
+  if (!draggedNow) return undefined
+  return cardDroppedOn(cards, draggedId, draggedNow)
 }

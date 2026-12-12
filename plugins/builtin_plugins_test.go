@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var expectedKeys = []string{"alibaba", "doubao", "google", "hailuo", "jimeng", "kling", "sora", "sunoapi", "tmlab", "vera", "vertex-ai", "vidu", "xai"}
+var expectedKeys = []string{"alibaba", "canvas", "doubao", "google", "hailuo", "jimeng", "kling", "sora", "sunoapi", "tmlab", "vera", "vertex-ai", "vidu", "xai"}
 
 // The built-in request processing plugins and the stage hooks each exports.
 var requestPluginHooks = map[string][]string{
@@ -177,6 +177,16 @@ func TestBuiltInTaskPluginResponsesAndUsageContracts(t *testing.T) {
 			registry := jsplugin.NewRegistry()
 			plugin, registerErr := registry.RegisterFactory(source, jsplugin.Options{Key: key})
 			require.NoError(t, registerErr)
+			if key == "canvas" {
+				// Canvas exposes the OpenAI video protocol only. Its native
+				// route and workflow are covered by the Canvas integration
+				// fixtures rather than the Responses contract below.
+				binding, claimed := registry.Generation().LookupEndpoint("POST", "/v1/videos", plugin.Meta.Models[0])
+				require.True(t, claimed)
+				assert.Same(t, plugin, binding.Plugin)
+				assert.NotEmpty(t, plugin.Meta.UsageSchema)
+				return
+			}
 
 			var responsesClaim jsplugin.ProtocolClaim
 			foundResponses := false
@@ -241,6 +251,9 @@ func TestBuiltInResponsesDecodersEchoChannelMappedAlias(t *testing.T) {
 	bodyOverrides := map[string]map[string]any{}
 	for _, key := range expectedKeys {
 		t.Run(key, func(t *testing.T) {
+			if key == "canvas" {
+				t.Skip("Canvas exposes openai_video, not openai_responses")
+			}
 			source, sourceErr := Source(key)
 			require.NoError(t, sourceErr)
 			registry := jsplugin.NewRegistry()

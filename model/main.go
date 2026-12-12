@@ -392,6 +392,11 @@ func migrateDB() error {
 	if err := InitializeExternalIdentityClaims(); err != nil {
 		return err
 	}
+	// The group_iq_targets table gained its group clock in this migration, so
+	// it is filled in here, after the column exists.
+	if err := InitializeGroupRunAt(); err != nil {
+		return fmt.Errorf("initialize group check clocks: %w", err)
+	}
 	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
 		if err := ensureSubscriptionPlanTableSQLite(); err != nil {
 			return err

@@ -27,6 +27,10 @@ const (
 
 // groupIQTargetRequest is the body of a create or update.
 type groupIQTargetRequest struct {
+	// ID names a check that is already on the board, when a request carries
+	// several; 0 is a check to be made. The single-target handlers take the
+	// id from the path and leave this at 0.
+	ID               int     `json:"id"`
 	Icon             *string `json:"icon" binding:"omitempty,max=128"`
 	Group            string  `json:"group"`
 	Provider         string  `json:"provider"`
@@ -143,17 +147,23 @@ func GetGroupIQBoard(c *gin.Context) {
 	for _, target := range visible {
 		groups = append(groups, target.Group)
 	}
-	rates, err := perfmetrics.QueryGroupRates(groups)
+	// The status strip is read for each group once. Targets that share a
+	// group get the same slices. The card's state badge and its strip both
+	// read it: the badge from the strip as a whole, the strip slice by slice.
+	slicesByGroup, windowByGroup, err := perfmetrics.QueryGroupRateSlices(groups)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	windowFigures := make(map[int]perfmetrics.GroupFigures, len(visible))
+	strip := make(map[int][]perfmetrics.GroupRateSlice, len(visible))
 	descriptions := setting.GetUserUsableGroupsCopy()
 	currencies := ratio_setting.GetGroupPriceCurrencyCopy()
 	for _, target := range visible {
-		target.CacheHitRate = rates[target.Group].CacheHitRate
-		target.Availability = rates[target.Group].Availability
+		target.Availability = windowByGroup[target.Group].Availability
 		target.GroupDescription = descriptions[target.Group]
+		windowFigures[target.Id] = windowByGroup[target.Group]
+		strip[target.Id] = slicesByGroup[target.Group]
 		if ratio_setting.ContainsGroupRatio(target.Group) {
 			ratio := service.GetUserGroupRatio(userGroup, target.Group)
 			target.GroupRatio = &ratio
@@ -177,6 +187,9 @@ func GetGroupIQBoard(c *gin.Context) {
 			"targets": visible,
 			"runs":    runs,
 			"history": history,
+			// The status window in slices, and its figures as a whole, by target id.
+			"window_figures": windowFigures,
+			"strip":          strip,
 		},
 	})
 }
@@ -345,6 +358,81 @@ func UpdateGroupIQTarget(c *gin.Context) {
 	common.ApiSuccess(c, target)
 }
 
+// SaveGroupIQChecks saves every check of one group as a set. It is how a
+// group checked by several services or models is edited: the request names
+// the group and all of its checks, and the group ends up with exactly those,
+// so that turning mixed checking on adds checks and turning it off removes
+// them, each in one step that cannot stop halfway. A check that carries an
+// id is the one already there; one without is new. The card's icon and row
+// tag are those of the first check.
+func SaveGroupIQChecks(c *gin.Context) {
+	var request struct {
+		Group  string                 `json:"group"`
+		Checks []groupIQTargetRequest `json:"checks"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	request.Group = strings.TrimSpace(request.Group)
+	if request.Group == "" || len(request.Checks) == 0 {
+		common.ApiErrorMsg(c, "a group and at least one check are required")
+		return
+	}
+	checks := make([]*model.GroupIQTarget, 0, len(request.Checks))
+	named := make(map[string]struct{}, len(request.Checks))
+	for i := range request.Checks {
+		item := &request.Checks[i]
+		// Every check is of the group being saved, and is checked as a new
+		// check of it is: the group is not being moved.
+		item.Group = request.Group
+		if err := validateGroupIQTarget(item, request.Group); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		key := item.ModelName
+		if _, ok := named[key]; ok {
+			common.ApiError(c, common.NewMessage("Two checks of a group cannot send the same model"))
+			return
+		}
+		named[key] = struct{}{}
+		var target *model.GroupIQTarget
+		if item.ID != 0 {
+			existing, err := model.GetGroupIQTargetByID(item.ID)
+			if err != nil || existing.Group != request.Group {
+				common.ApiErrorMsg(c, "check not found in this group")
+				return
+			}
+			target = existing
+		} else {
+			// A new check is on from the start, as a new target always is.
+			target = &model.GroupIQTarget{Enabled: true}
+		}
+		applyGroupIQTargetRequest(target, item)
+		checks = append(checks, target)
+	}
+	if err := model.SaveGroupIQChecks(checks); err != nil {
+		// The model says why: a check that clashes with one of another group,
+		// or a group named differently on two checks. The reason is kept, as
+		// it is what tells the reader what to change.
+		common.SysError(common.LogText("group iq: saving the checks of %s failed: %v", request.Group, err))
+		common.ApiError(c, common.NewMessage("This group and model are already being checked"))
+		return
+	}
+	targets, err := model.ListGroupIQTargets()
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	saved := make([]*model.GroupIQTarget, 0, len(checks))
+	for _, target := range targets {
+		if target.Group == request.Group {
+			saved = append(saved, target)
+		}
+	}
+	common.ApiSuccess(c, saved)
+}
+
 // SetGroupIQTargetEnabled pauses or resumes a target without deleting its
 // history.
 func SetGroupIQTargetEnabled(c *gin.Context) {
@@ -367,12 +455,80 @@ func SetGroupIQTargetEnabled(c *gin.Context) {
 	common.ApiSuccess(c, nil)
 }
 
+// SetGroupIQChecksEnabled turns the checking of a whole group on or off, and
+// is what the one switch on a card uses. A group checked by several services
+// or models is one check to the reader that turns over between them, so it
+// has one switch and not one a service: on, every check of the group is
+// resumed; off, every check of it is paused, and what each checks is kept for
+// when it is turned on again.
+func SetGroupIQChecksEnabled(c *gin.Context) {
+	var request struct {
+		Group   string `json:"group"`
+		Enabled bool   `json:"enabled"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	request.Group = strings.TrimSpace(request.Group)
+	if request.Group == "" {
+		common.ApiErrorMsg(c, "invalid group")
+		return
+	}
+	_, found, err := model.SetGroupIQChecksEnabled(request.Group, request.Enabled)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if !found {
+		common.ApiErrorMsg(c, "group not found")
+		return
+	}
+	common.ApiSuccess(c, nil)
+}
+
+// DeleteGroupIQChecks removes a group's checking with everything it recorded.
+// It is what the delete of a card does: a group checked by several services or
+// models is one thing to the reader, so it is removed as one and not a check
+// at a time. The group itself is not touched, only its checks.
+func DeleteGroupIQChecks(c *gin.Context) {
+	var request struct {
+		Group string `json:"group"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	request.Group = strings.TrimSpace(request.Group)
+	if request.Group == "" {
+		common.ApiErrorMsg(c, "invalid group")
+		return
+	}
+	removed, err := model.DeleteGroupIQChecks(request.Group)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if removed == 0 {
+		common.ApiErrorMsg(c, "group not found")
+		return
+	}
+	common.ApiSuccess(c, nil)
+}
+
 // ReorderGroupIQTargets writes the order an administrator dragged the board's
 // cards into. The ids must name every target and nothing else, so a client
 // cannot drop or smuggle rows through a reorder.
+//
+// A board row is made by a tag, so a card dragged into another row only stays
+// there if it takes that row's tag. row_tags holds the tags that changed, by
+// target id as JSON object keys are text; they are saved with the order, in
+// one transaction, or not at all. Each is checked by the rule a tag is saved
+// by anywhere else. Without row_tags the call only writes the order, as before.
 func ReorderGroupIQTargets(c *gin.Context) {
 	var request struct {
-		IDs []int `json:"ids"`
+		IDs     []int             `json:"ids"`
+		RowTags map[string]string `json:"row_tags"`
 	}
 	if err := c.ShouldBindJSON(&request); err != nil {
 		common.ApiError(c, err)
@@ -397,7 +553,23 @@ func ReorderGroupIQTargets(c *gin.Context) {
 			return
 		}
 	}
-	if err := model.ReorderGroupIQTargets(request.IDs); err != nil {
+	rowTags := make(map[int]string, len(request.RowTags))
+	for key, tag := range request.RowTags {
+		id, err := strconv.Atoi(key)
+		// The row tag is a free label; it only has to be short enough to sit
+		// on a row heading and to fit its column.
+		tag = strings.TrimSpace(tag)
+		if err != nil || !existing[id] {
+			common.ApiError(c, common.NewMessage("The changed tags must name targets in the order"))
+			return
+		}
+		if len(tag) > 32 {
+			common.ApiError(c, common.NewMessage("Row tag is too long"))
+			return
+		}
+		rowTags[id] = tag
+	}
+	if err := model.ReorderGroupIQTargets(request.IDs, rowTags); err != nil {
 		common.ApiError(c, err)
 		return
 	}

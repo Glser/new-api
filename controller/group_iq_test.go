@@ -20,6 +20,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -371,8 +372,10 @@ func TestGroupIQRefusesGroupTheRootUserCannotUse(t *testing.T) {
 func TestGroupIqTargetsDueOnlyAfterOwnInterval(t *testing.T) {
 	db := setupGroupIQTest(t)
 	now := common.GetTimestamp()
-	early := &model.GroupIQTarget{Group: "a", ProviderModelID: "m", ModelName: "a", Effort: "high", Runs: 1, IntervalMinutes: 60, ProviderEndpoint: "https://p.invalid", Enabled: true, LastRunAt: now - 3601}
-	recent := &model.GroupIQTarget{Group: "b", ProviderModelID: "m", ModelName: "b", Effort: "high", Runs: 1, IntervalMinutes: 60, ProviderEndpoint: "https://p.invalid", Enabled: true, LastRunAt: now - 60}
+	// A target is due once its interval has passed since its group was last
+	// checked, which GroupRunAt records.
+	early := &model.GroupIQTarget{Group: "a", ProviderModelID: "m", ModelName: "a", Effort: "high", Runs: 1, IntervalMinutes: 60, ProviderEndpoint: "https://p.invalid", Enabled: true, GroupRunAt: now - 3601}
+	recent := &model.GroupIQTarget{Group: "b", ProviderModelID: "m", ModelName: "b", Effort: "high", Runs: 1, IntervalMinutes: 60, ProviderEndpoint: "https://p.invalid", Enabled: true, GroupRunAt: now - 60}
 	never := &model.GroupIQTarget{Group: "c", ProviderModelID: "m", ModelName: "c", Effort: "high", Runs: 1, IntervalMinutes: 10, ProviderEndpoint: "https://p.invalid", Enabled: true}
 	paused := &model.GroupIQTarget{Group: "d", ProviderModelID: "m", ModelName: "d", Effort: "high", Runs: 1, IntervalMinutes: 10, ProviderEndpoint: "https://p.invalid", Enabled: false}
 	for _, target := range []*model.GroupIQTarget{early, recent, never, paused} {
@@ -393,7 +396,7 @@ func TestGroupIqTargetsDueOnlyAfterOwnInterval(t *testing.T) {
 	assert.True(t, dueNow)
 
 	// Stamping a run start moves a target out of the due set for one interval.
-	started, err := model.MarkGroupIQTargetRunStart(never.Id, false)
+	started, err := model.MarkGroupIQTargetRunStart(never, false, now)
 	require.NoError(t, err)
 	require.True(t, started)
 	due, err = model.DueGroupIQTargets(now)
@@ -403,8 +406,8 @@ func TestGroupIqTargetsDueOnlyAfterOwnInterval(t *testing.T) {
 
 	// The scheduler only wakes the handler while something is due, so an idle
 	// board creates no task rows.
-	for _, id := range []int{early.Id, never.Id} {
-		_, err := model.MarkGroupIQTargetRunStart(id, true)
+	for _, target := range []*model.GroupIQTarget{early, never} {
+		_, err = model.MarkGroupIQTargetRunStart(target, true, now)
 		require.NoError(t, err)
 	}
 	dueNow, err = model.HasDueGroupIQTargets(now)
@@ -442,16 +445,16 @@ func TestGroupIQTargetValidation(t *testing.T) {
 	require.NoError(t, validateGroupIQTarget(&untagged, ""))
 
 	cases := map[string]func(request *groupIQTargetRequest){
-		"unknown group":     func(request *groupIQTargetRequest) { request.Group = "nope" },
-		"auto group":        func(request *groupIQTargetRequest) { request.Group = "auto" },
-		"no provider":       func(request *groupIQTargetRequest) { request.Provider = "" },
-		"retired provider":  func(request *groupIQTargetRequest) { request.Provider = model.GroupIQProviderZtest },
-		"unknown provider":  func(request *groupIQTargetRequest) { request.Provider = "https://some.other.example" },
-		"no scope":          func(request *groupIQTargetRequest) { request.Scope = "" },
-		"unknown scope":     func(request *groupIQTargetRequest) { request.Scope = "everything" },
-		"model too long":    func(request *groupIQTargetRequest) { request.ModelName = strings.Repeat("m", 256) },
+		"unknown group":      func(request *groupIQTargetRequest) { request.Group = "nope" },
+		"auto group":         func(request *groupIQTargetRequest) { request.Group = "auto" },
+		"no provider":        func(request *groupIQTargetRequest) { request.Provider = "" },
+		"retired provider":   func(request *groupIQTargetRequest) { request.Provider = model.GroupIQProviderZtest },
+		"unknown provider":   func(request *groupIQTargetRequest) { request.Provider = "https://some.other.example" },
+		"no scope":           func(request *groupIQTargetRequest) { request.Scope = "" },
+		"unknown scope":      func(request *groupIQTargetRequest) { request.Scope = "everything" },
+		"model too long":     func(request *groupIQTargetRequest) { request.ModelName = strings.Repeat("m", 256) },
 		"interval too short": func(request *groupIQTargetRequest) { request.IntervalMinutes = 1 },
-		"interval too long": func(request *groupIQTargetRequest) { request.IntervalMinutes = 60 * 24 * 31 },
+		"interval too long":  func(request *groupIQTargetRequest) { request.IntervalMinutes = 60 * 24 * 31 },
 		"chanshui without model": func(request *groupIQTargetRequest) {
 			request.ModelName = ""
 		},
@@ -511,9 +514,17 @@ func TestGroupIQBoardHidesGroupsAUserCannotUse(t *testing.T) {
 	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/board", nil))
 	require.Equal(t, http.StatusOK, recorder.Code)
 
+	type slice struct {
+		StartTs      int64    `json:"start_ts"`
+		Availability *float64 `json:"availability"`
+		CacheHitRate *float64 `json:"cache_hit_rate"`
+		Requests     int64    `json:"requests"`
+	}
 	var response struct {
 		Data struct {
 			Targets []*model.GroupIQTarget `json:"targets"`
+			Window  map[string]slice       `json:"window_figures"`
+			Strip   map[string][]slice     `json:"strip"`
 		} `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
@@ -524,18 +535,37 @@ func TestGroupIQBoardHidesGroupsAUserCannotUse(t *testing.T) {
 	assert.Equal(t, []string{"default", "vip"}, groups, "a regular user must not learn about groups they cannot use")
 
 	require.Len(t, response.Data.Targets, 2)
+	require.Len(t, response.Data.Window, 2)
+	require.Len(t, response.Data.Strip, 2)
 	for _, target := range response.Data.Targets {
+		id := strconv.Itoa(target.Id)
+		window, shown := response.Data.Window[id]
+		require.True(t, shown, "group %s has the figures of its status window", target.Group)
+		// A block is a slice that holds a request: one was written, so the
+		// group's strip is one block long, not padded out to the full count.
+		require.Len(t, response.Data.Strip[id], 1, "group %s has a block for each slice that holds a request", target.Group)
+		// The card's state badge reads the window as a whole.
 		require.NotNil(t, target.Availability)
-		require.NotNil(t, target.CacheHitRate)
+		assert.Equal(t, window.Availability, target.Availability)
 		switch target.Group {
 		case "default":
 			assert.Equal(t, 90.0, *target.Availability)
-			assert.Equal(t, 80.0, *target.CacheHitRate)
+			assert.Equal(t, 80.0, *window.CacheHitRate)
 		case "vip":
 			assert.Equal(t, 40.0, *target.Availability)
-			assert.Equal(t, 20.0, *target.CacheHitRate)
+			assert.Equal(t, 20.0, *window.CacheHitRate)
 		}
+		// The traffic was written one second ago, so it lies in the slice that
+		// is under way, which is the strip's only and newest block.
+		newest := response.Data.Strip[id][0]
+		assert.Equal(t, int64(10), newest.Requests)
+		require.NotNil(t, newest.Availability)
+		assert.Equal(t, *target.Availability, *newest.Availability)
+		assert.LessOrEqual(t, newest.StartTs, second, "the block began before the request that is in it")
+		assert.Greater(t, newest.StartTs+perfmetrics.GroupRateSliceSeconds, second, "and ends after it")
 	}
+	assert.NotContains(t, response.Data.Window, "secret", "a group the user cannot use has no figures in the response")
+	assert.NotContains(t, response.Data.Strip, "secret", "a group the user cannot use has no slices in the response")
 
 	var hidden struct {
 		Data struct {
@@ -649,7 +679,10 @@ func TestGroupIQQuietHours(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, tc.allowed, due, tc)
 	}
-	started, err := model.MarkGroupIQTargetRunStart(target.Id, true)
+	// A manual check starts whatever the clock and the quiet hours say.
+	lastCase, err := time.Parse("2006-01-02 15:04", "2026-12-05 18:15")
+	require.NoError(t, err)
+	started, err := model.MarkGroupIQTargetRunStart(&target, true, lastCase.Unix())
 	require.NoError(t, err)
 	require.True(t, started)
 }

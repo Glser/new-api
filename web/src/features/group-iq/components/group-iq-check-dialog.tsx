@@ -38,7 +38,8 @@ import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { cn } from '@/lib/utils'
 
-import type { GroupIqTarget } from '../types'
+import { nextCheckOf, providerLabel, providerOf, scopeOf } from '../lib'
+import type { GroupIqCheck, GroupIqTarget } from '../types'
 
 /** How the check gets a key: one the gateway issues for it, or one typed in for it alone. */
 type KeyMode = 'issued' | 'typed'
@@ -51,6 +52,7 @@ const KEY_MODES: ReadonlyArray<{ value: KeyMode; titleKey: string }> = [
 function createSchema(t: (key: string) => string) {
   return z
     .object({
+      targetId: z.number().int().positive(),
       mode: z.enum(['issued', 'typed']),
       apiKey: z.string().trim(),
     })
@@ -77,32 +79,47 @@ function createSchema(t: (key: string) => string) {
 type CheckFormValues = z.infer<ReturnType<typeof createSchema>>
 
 type GroupIqCheckDialogProps = {
+  /** The check that was asked for: null closes the dialog. */
   target: GroupIqTarget | null
+  /** Every check of that target's group. A group checked by several services or models lets the reader choose which to run. */
+  checks: GroupIqCheck[]
   isChecking: boolean
   onOpenChange: (open: boolean) => void
   /** Rejects when the check could not be started, which keeps the dialog open. */
-  onSubmit: (typedKey: string | undefined) => Promise<void>
+  onSubmit: (targetId: number, typedKey: string | undefined) => Promise<void>
 }
 
-/** Start a check of one group now, and choose which key it runs with. */
+/** Start a check of one group now, choosing which of its checks to run and which key it runs with. */
 export function GroupIqCheckDialog(props: GroupIqCheckDialogProps) {
   const { t } = useTranslation()
   const { target } = props
+  const choices = props.checks.length > 1 ? props.checks : []
+  const initialId = target?.id ?? 0
   const form = useForm<CheckFormValues>({
     resolver: zodResolver(createSchema(t)),
-    defaultValues: { mode: 'issued', apiKey: '' },
+    defaultValues: { targetId: initialId, mode: 'issued', apiKey: '' },
   })
   const mode = form.watch('mode')
+  const next = nextCheckOf(props.checks)
+  const chosenId = form.watch('targetId')
+  const chosen =
+    props.checks.find((check) => check.target.id === chosenId)?.target ?? target
 
   // A typed-in key must not outlive the dialog: nothing keeps it once the
   // dialog closes, whether the check was started or not.
   useEffect(() => {
-    if (!target) form.reset({ mode: 'issued', apiKey: '' })
+    if (!target) form.reset({ targetId: 0, mode: 'issued', apiKey: '' })
+  }, [form, target])
+
+  // The check asked for is the one selected: the check whose turn it is when
+  // it is asked for from a card, whichever was picked last time.
+  useEffect(() => {
+    if (target) form.setValue('targetId', target.id)
   }, [form, target])
 
   const handleSubmit = async (values: CheckFormValues) => {
     const typedKey = values.mode === 'typed' ? values.apiKey : undefined
-    await props.onSubmit(typedKey)
+    await props.onSubmit(values.targetId, typedKey)
   }
 
   return (
@@ -116,7 +133,7 @@ export function GroupIqCheckDialog(props: GroupIqCheckDialogProps) {
         target ? (
           <span className='flex flex-wrap items-center gap-1.5'>
             <GroupBadge group={target.group} size='sm' copyable={false} />
-            <span>{target.model_name}</span>
+            <span>{chosen?.model_name ?? target.model_name}</span>
           </span>
         ) : undefined
       }
@@ -148,6 +165,57 @@ export function GroupIqCheckDialog(props: GroupIqCheckDialogProps) {
           onSubmit={form.handleSubmit(handleSubmit)}
           className='space-y-4'
         >
+          {choices.length > 0 && (
+            <FormField
+              control={form.control}
+              name='targetId'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Check to run')}</FormLabel>
+                  <FormControl>
+                    <RadioGroup
+                      value={String(field.value)}
+                      onValueChange={(value) => field.onChange(Number(value))}
+                      className='grid gap-2'
+                    >
+                      {choices.map((check) => (
+                        <Label
+                          key={check.target.id}
+                          htmlFor={`group-iq-check-${check.target.id}`}
+                          className={cn(
+                            'hover:border-primary/40 focus-within:border-primary/50 has-data-[checked]:border-primary has-data-[checked]:ring-primary/20 bg-card border-muted flex cursor-pointer items-start gap-3 rounded-xl border p-3 font-normal transition-all has-data-[checked]:ring-2'
+                          )}
+                        >
+                          <RadioGroupItem
+                            id={`group-iq-check-${check.target.id}`}
+                            value={String(check.target.id)}
+                          />
+                          <span className='flex min-w-0 flex-col gap-1'>
+                            <span className='text-sm leading-none font-semibold'>
+                              {check.target.model_name}
+                            </span>
+                            <span className='text-muted-foreground text-xs'>
+                              {providerLabel(providerOf(check.target), t)} ·{' '}
+                              {scopeOf(check.target) === 'audit'
+                                ? t('Full audit')
+                                : t('Reasoning and vision')}
+                              {next?.target.id === check.target.id && (
+                                <span className='text-primary'>
+                                  {' '}
+                                  · {t('next in turn')}
+                                </span>
+                              )}
+                            </span>
+                          </span>
+                        </Label>
+                      ))}
+                    </RadioGroup>
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+          )}
           <FormField
             control={form.control}
             name='mode'

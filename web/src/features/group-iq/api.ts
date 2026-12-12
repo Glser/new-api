@@ -20,6 +20,9 @@ import { api } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type {
+  GroupChannelFigures,
+  GroupChannelSlice,
+  GroupIqGroupChecksInput,
   GroupIqOptions,
   GroupIqRun,
   GroupIqTarget,
@@ -40,6 +43,10 @@ export async function getGroupIqBoard(): Promise<
     runs: GroupIqRun[]
     /** Recent checks per target id, oldest first. */
     history: Record<string, GroupIqRun[]>
+    /** The status window in slices per target id, oldest first. Absent from an older gateway. */
+    strip?: Record<string, GroupChannelSlice[]>
+    /** The four figures over that window per target id. Absent from an older gateway. */
+    window_figures?: Record<string, GroupChannelFigures>
   }>
 > {
   const res = await api.get('/api/group-iq/board')
@@ -75,26 +82,46 @@ export async function updateGroupIqTarget(
   return requireServerSuccess(res.data)
 }
 
-export async function setGroupIqTargetEnabled(
-  targetId: number,
+/** Turn the checking of a whole group on or off: every check of it is resumed or paused, and what each checks is kept. */
+export async function setGroupIqChecksEnabled(
+  group: string,
   enabled: boolean
 ): Promise<ApiResponse<null>> {
-  const res = await api.put(`/api/group-iq/${targetId}/enabled`, { enabled })
+  const res = await api.put('/api/group-iq/enabled', { group, enabled })
   return requireServerSuccess(res.data)
 }
 
-/** Save the order an administrator dragged the board's cards into. */
+/** Save every check of one group as a set: checks with an id are updated, the others are made, and the group's checks not named are removed. */
+export async function saveGroupIqChecks(
+  input: GroupIqGroupChecksInput
+): Promise<ApiResponse<GroupIqTarget[]>> {
+  const res = await api.put('/api/group-iq/checks', input)
+  return requireServerSuccess(res.data)
+}
+
+/**
+ * Save the order an administrator dragged the board's cards into. A card let
+ * go in the row of another tag takes that row's tag, and `rowTags` holds the
+ * tags that changed, by check id: they are saved with the order or not at all.
+ */
 export async function reorderGroupIqTargets(
-  ids: number[]
+  ids: number[],
+  rowTags: ReadonlyMap<number, string>
 ): Promise<ApiResponse<null>> {
-  const res = await api.put('/api/group-iq/order', { ids })
+  const tags: Record<string, string> = {}
+  for (const [id, tag] of rowTags) tags[String(id)] = tag
+  const res = await api.put('/api/group-iq/order', { ids, row_tags: tags })
   return requireServerSuccess(res.data)
 }
 
-export async function deleteGroupIqTarget(
-  targetId: number
+/**
+ * Remove a group's checking with its history: every check of the group goes,
+ * as the card stands for the group. The group itself is not touched.
+ */
+export async function deleteGroupIqChecks(
+  group: string
 ): Promise<ApiResponse<null>> {
-  const res = await api.delete(`/api/group-iq/${targetId}`)
+  const res = await api.delete('/api/group-iq/checks', { data: { group } })
   return requireServerSuccess(res.data)
 }
 

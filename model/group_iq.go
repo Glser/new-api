@@ -1,11 +1,14 @@
 package model
 
 import (
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
@@ -99,8 +102,15 @@ type GroupIQTarget struct {
 	Enabled       bool   `json:"enabled"`
 	LastRunAt     int64  `json:"last_run_at" gorm:"bigint;default:0"`
 	LastRunStatus string `json:"last_run_status" gorm:"type:varchar(32);default:''"`
-	CreatedAt     int64  `json:"created_at" gorm:"bigint"`
-	UpdatedAt     int64  `json:"updated_at" gorm:"bigint"`
+	// GroupRunAt is when the group this target belongs to was last checked,
+	// by whichever of its targets. The group is due when its interval has
+	// passed since then, so a group is checked once an interval however many
+	// targets it has; which of them runs is settled by LastRunAt, each
+	// target's own last run. A row from before this column existed reads 0
+	// and is moved to the time of its own last run when the column is added.
+	GroupRunAt int64 `json:"group_run_at" gorm:"bigint;default:0"`
+	CreatedAt  int64 `json:"created_at" gorm:"bigint"`
+	UpdatedAt  int64 `json:"updated_at" gorm:"bigint"`
 }
 
 // GroupIQProviderName is the detection service of a target. A row from before
@@ -221,14 +231,34 @@ func (target *GroupIQTarget) Insert() error {
 // ReorderGroupIQTargets rewrites the board order to the given target ids. The
 // caller checks the ids are exactly the existing targets, so every row is
 // named and each lands where its id sits in the list.
-func ReorderGroupIQTargets(ids []int) error {
+//
+// A board row is made by a tag: cards that share one are laid out together.
+// So that a card dragged into another row stays there, the targets named in
+// rowTags are given their new tag in the same save as the order, and never
+// one without the other. The caller has trimmed and checked every tag by the
+// rule a tag is saved by anywhere else. A tag named there that is not among
+// the ids is refused, and the whole save with it.
+func ReorderGroupIQTargets(ids []int, rowTags map[int]string) error {
 	if len(ids) == 0 {
 		return nil
 	}
+	named := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		named[id] = true
+	}
+	for id := range rowTags {
+		if !named[id] {
+			return fmt.Errorf("target %d is not in the order", id)
+		}
+	}
 	return DB.Transaction(func(tx *gorm.DB) error {
 		for index, id := range ids {
+			changes := map[string]any{"sort_order": index + 1}
+			if tag, moved := rowTags[id]; moved {
+				changes["row_tag"] = tag
+			}
 			if err := tx.Model(&GroupIQTarget{}).Where("id = ?", id).
-				Update("sort_order", index+1).Error; err != nil {
+				Updates(changes).Error; err != nil {
 				return err
 			}
 		}
@@ -250,17 +280,165 @@ func (target *GroupIQTarget) Delete() error {
 	})
 }
 
+// SaveGroupIQChecks makes a group's targets exactly the ones given, in one
+// transaction, so that a group with several checks is saved whole or not at
+// all. A target in `checks` with an Id is updated, one without is created,
+// and a target of the group that is not in `checks` is deleted with its run
+// history. The card's own properties (icon, row tag) are those of the first
+// check, and every check of the group gets them, as the board reads one card
+// per group. A new target starts last on the board, and enabled as a new
+// target always does; an existing one keeps its own state. The group must be
+// the same on every check.
+func SaveGroupIQChecks(checks []*GroupIQTarget) error {
+	if len(checks) == 0 {
+		return errors.New("a group needs at least one check")
+	}
+	group := checks[0].Group
+	for _, check := range checks {
+		if check.Group != group {
+			return errors.New("every check of a group must name that group")
+		}
+	}
+	return DB.Transaction(func(tx *gorm.DB) error {
+		var current []*GroupIQTarget
+		groupColumn := clause.Column{Name: "group"}
+		if err := tx.Where("? = ?", groupColumn, group).Order("id asc").Find(&current).Error; err != nil {
+			return err
+		}
+		kept := make(map[int]struct{}, len(checks))
+		for _, check := range checks {
+			check.Group = group
+			check.Icon = checks[0].Icon
+			check.VendorID = checks[0].VendorID
+			check.RowTag = checks[0].RowTag
+			if check.Id != 0 {
+				kept[check.Id] = struct{}{}
+				// The row is named in the condition: given a pointer, the
+				// query builder does not read the primary key off it, and an
+				// update with no condition would reach every row of the table.
+				idColumn := clause.Column{Name: "id"}
+				changes := map[string]any{
+					"icon": check.Icon, "vendor_id": check.VendorID, "provider_model_id": check.ProviderModelID,
+					"model_name": check.ModelName, "effort": check.Effort, "interval_minutes": check.IntervalMinutes,
+					"quiet_start": check.QuietStart, "quiet_end": check.QuietEnd, "runs": check.Runs,
+					"provider_endpoint": check.ProviderEndpoint, "provider": check.Provider, "scope": check.Scope,
+					"row_tag": check.RowTag, "updated_at": common.GetTimestamp(),
+				}
+				result := tx.Model(&GroupIQTarget{}).
+					Where("? = ? AND ? = ?", idColumn, check.Id, clause.Column{Name: "group"}, group).
+					Updates(changes)
+				if result.Error != nil {
+					return result.Error
+				}
+				if result.RowsAffected == 0 {
+					return fmt.Errorf("check %d is not a check of this group", check.Id)
+				}
+				continue
+			}
+			// A new card starts last; a check added to a group that is already
+			// on the board sits beside the group's other checks, at their position.
+			if check.SortOrder == 0 {
+				var position int
+				if err := tx.Model(&GroupIQTarget{}).Where("? = ?", groupColumn, group).
+					Select("COALESCE(MIN(sort_order), 0)").Scan(&position).Error; err != nil {
+					return err
+				}
+				if position == 0 {
+					if err := tx.Model(&GroupIQTarget{}).Select("COALESCE(MAX(sort_order), 0)").Scan(&position).Error; err != nil {
+						return err
+					}
+					position++
+				}
+				check.SortOrder = position
+			}
+			if err := tx.Create(check).Error; err != nil {
+				return err
+			}
+		}
+		for _, target := range current {
+			if _, ok := kept[target.Id]; ok {
+				continue
+			}
+			if err := tx.Where("target_id = ?", target.Id).Delete(&GroupIQRun{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Delete(target).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// DeleteGroupIQChecks removes every check of a group with its run history, in
+// one transaction, and returns how many checks it removed. It is what the
+// delete of a card does: to the reader a group's checking is one thing however
+// many services or models check it, so it goes as one thing and not a check
+// at a time.
+func DeleteGroupIQChecks(group string) (int64, error) {
+	var removed int64
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		groupColumn := clause.Column{Name: "group"}
+		var ids []int
+		if err := tx.Model(&GroupIQTarget{}).Where("? = ?", groupColumn, group).
+			Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		if err := tx.Where("target_id IN ?", ids).Delete(&GroupIQRun{}).Error; err != nil {
+			return err
+		}
+		result := tx.Where("id IN ?", ids).Delete(&GroupIQTarget{})
+		if result.Error != nil {
+			return result.Error
+		}
+		removed = result.RowsAffected
+		return nil
+	})
+	return removed, err
+}
+
+// SetGroupIQChecksEnabled turns every check of a group on or off in one
+// statement. It is the one switch of a card: a group with several checks is
+// checked once an interval and turns over between them, so the switch is the
+// group's and not a check's. What each check looks at is left as it is, for
+// when the group is turned on again. The second return says whether the group
+// had a check at all: it is not read off the rows the statement changed, as
+// setting a group already as asked changes none.
+func SetGroupIQChecksEnabled(group string, enabled bool) (changed int64, found bool, err error) {
+	groupColumn := clause.Column{Name: "group"}
+	var count int64
+	if err = DB.Model(&GroupIQTarget{}).Where("? = ?", groupColumn, group).Count(&count).Error; err != nil || count == 0 {
+		return 0, false, err
+	}
+	result := DB.Model(&GroupIQTarget{}).
+		Where("? = ?", groupColumn, group).
+		Update("enabled", enabled)
+	return result.RowsAffected, true, result.Error
+}
+
 // MarkGroupIQTargetRunStart stamps a target as being checked. It records the
 // start time, so the target is not picked again until one interval has passed
 // since this check began, however long the check takes.
-func MarkGroupIQTargetRunStart(targetId int, manual bool) (bool, error) {
-	now := common.GetTimestamp()
+// MarkGroupIQTargetRunStart records that a target's check began at startedAt.
+// For a scheduled check the target is found due again first, as it was picked
+// a moment ago and another pass may have got to its group since; a manual
+// check runs whatever the clock says. The group's clock moves with the check,
+// whichever of the group's targets ran, so nothing in the group is due again
+// until the interval is up. The time is given by the caller, which is what
+// lets a test move the clock.
+func MarkGroupIQTargetRunStart(target *GroupIQTarget, manual bool, startedAt int64) (bool, error) {
 	query := DB.Model(&GroupIQTarget{})
 	if !manual {
-		query = dueGroupIQTargets(now)
+		query = dueGroupIQTargets(startedAt)
 	}
-	result := query.Where("id = ?", targetId).Updates(map[string]any{"last_run_at": now, "last_run_status": GroupIQRunStatusRunning, "updated_at": now})
-	return result.RowsAffected > 0, result.Error
+	result := query.Where("id = ?", target.Id).Updates(map[string]any{"last_run_at": startedAt, "last_run_status": GroupIQRunStatusRunning, "updated_at": startedAt})
+	if result.Error != nil || result.RowsAffected == 0 {
+		return false, result.Error
+	}
+	return true, MoveGroupIQRunClock(target, startedAt)
 }
 
 // MarkGroupIQTargetRunEnd records how the check of a target ended. A failed
@@ -337,14 +515,18 @@ func DeleteGroupIQRunsOlderThan(cutoff int64) (int64, error) {
 }
 
 // dueGroupIQTargets is the query behind both due-target lookups: an enabled
-// target is due once its interval has elapsed since its last run. A target with
-// no run yet is due.
+// target is due once its interval has elapsed since its group was last
+// checked, by any of the group's targets. A group with no check yet is due.
+//
+// Several targets of one group are due together. OneDueTargetPerGroup then
+// keeps one of them for this pass, the one that has gone longest without a
+// run of its own, so the group's checks take turns.
 var groupIQBeijingTime = time.FixedZone("UTC+8", 8*60*60)
 
 func dueGroupIQTargets(now int64) *gorm.DB {
 	clock := time.Unix(now, 0).In(groupIQBeijingTime).Format("15:04")
 	// Canonical HH:MM values sort in clock order. Equal endpoints disable quiet hours.
-	return DB.Model(&GroupIQTarget{}).Where("enabled = ? AND last_run_at + interval_minutes * 60 <= ?", true, now).
+	return DB.Model(&GroupIQTarget{}).Where("enabled = ? AND group_run_at + interval_minutes * 60 <= ?", true, now).
 		Where(`quiet_start = quiet_end OR
    (quiet_start < quiet_end AND (? < quiet_start OR ? >= quiet_end)) OR
    (quiet_start > quiet_end AND ? >= quiet_end AND ? < quiet_start)`, clock, clock, clock, clock)
@@ -352,6 +534,9 @@ func dueGroupIQTargets(now int64) *gorm.DB {
 
 func DueGroupIQTargets(now int64) ([]*GroupIQTarget, error) {
 	var targets []*GroupIQTarget
+	// Oldest own last run first: among the targets a group makes due together,
+	// that is the one whose turn it is. The id only settles a tie that has
+	// never been broken, as between two targets that have never run.
 	err := dueGroupIQTargets(now).Order("last_run_at asc, id asc").Find(&targets).Error
 	return targets, err
 }
@@ -362,6 +547,57 @@ func HasDueGroupIQTargets(now int64) (bool, error) {
 	var first GroupIQTarget
 	err := dueGroupIQTargets(now).Select("id").Limit(1).Find(&first).Error
 	return first.Id != 0, err
+}
+
+// OneDueTargetPerGroup keeps one target for each group out of the due ones:
+// the one that has gone longest without a run of its own, which is the first
+// the given order puts there. A group that is checked by several services or
+// models is checked once per interval, and turns over to the next of them
+// each time: the run moves the group's clock, not the others' own.
+func OneDueTargetPerGroup(due []*GroupIQTarget) []*GroupIQTarget {
+	seen := make(map[string]struct{}, len(due))
+	kept := make([]*GroupIQTarget, 0, len(due))
+	for _, target := range due {
+		if _, ok := seen[target.Group]; ok {
+			continue
+		}
+		seen[target.Group] = struct{}{}
+		kept = append(kept, target)
+	}
+	return kept
+}
+
+// InitializeGroupRunAt gives every target the group clock it would have had,
+// the first time the column is met: the time of its own last run. Without it
+// every target that had run would read as never run, and would be found due
+// at once when the new build starts. It is safe to run on every start, as it
+// only touches rows whose clock is still unset and that carry a last run.
+func InitializeGroupRunAt() error {
+	return DB.Model(&GroupIQTarget{}).
+		Where("group_run_at = ? AND last_run_at > ?", 0, 0).
+		Update("group_run_at", gorm.Expr("last_run_at")).Error
+}
+
+// MarkGroupIQRunEnd closes a check of a group. The target that ran gets its
+// last-run status, as it always did. Nothing else is written here: the group's
+// clock was moved when the check began, which is what makes the group's checks
+// take turns instead of each running on its own.
+func MarkGroupIQRunEnd(target *GroupIQTarget, status string) error {
+	now := common.GetTimestamp()
+	return DB.Model(&GroupIQTarget{}).Where("id = ?", target.Id).
+		Updates(map[string]any{"last_run_status": status, "updated_at": now}).Error
+}
+
+// MoveGroupIQRunClock records that the group of a target was checked at
+// startedAt: every enabled target of the group gets that time as the group's
+// clock, the one that ran included. They are due again together when the
+// interval has passed, and none of them before. A paused target keeps its
+// clock: switched back on, it is due at once and takes the next turn.
+func MoveGroupIQRunClock(target *GroupIQTarget, startedAt int64) error {
+	groupColumn := clause.Column{Name: "group"}
+	return DB.Model(&GroupIQTarget{}).
+		Where("? = ? AND enabled = ?", groupColumn, target.Group, true).
+		Updates(map[string]any{"group_run_at": startedAt}).Error
 }
 
 // RenameGroupIQTargets moves every target of a group to its new name. Run

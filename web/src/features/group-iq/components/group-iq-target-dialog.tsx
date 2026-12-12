@@ -1,3 +1,5 @@
+import { Plus } from 'lucide-react'
+import { useEffect, useMemo } from 'react'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -11,13 +13,11 @@ but WITHOUT ANY WARRANTY; without even the implied warranty of
 MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 GNU Affero General Public License for more details.
 
-You should have received a copy of the GNU Affero General Public License
+You should obtain a copy of the GNU Affero General Public License
 along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { zodResolver } from '@hookform/resolvers/zod'
-import { useEffect, useMemo } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
@@ -29,37 +29,29 @@ import type { ComboboxInputOption } from '@/components/ui/combobox-input'
 import {
   Form,
   FormControl,
-  FormDescription,
   FormField,
   FormItem,
   FormLabel,
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import { safeNumberFieldProps } from '@/features/system-settings/utils/numeric-field'
+import { Switch } from '@/components/ui/switch'
 
 import {
-  createTargetSchema,
-  defaultTargetInput,
-  findProvider,
-  providerFormDefaults,
-  providerLabel,
-  targetToInput,
-  type GroupIqTargetFormInput,
+  defaultGroupChecksInput,
+  groupChecksInputToRequest,
+  groupChecksResolver,
+  groupChecksToInput,
+  newCheckInput,
+  type GroupIqGroupChecksFormInput,
+  type GroupIqGroupChecksFormValues,
 } from '../lib'
 import type {
+  GroupIqBoardRow,
+  GroupIqGroupChecksInput,
   GroupIqOptions,
-  GroupIqScope,
-  GroupIqTarget,
-  GroupIqTargetInput,
 } from '../types'
+import { GroupIqCheckFields } from './group-iq-check-fields'
 
 const TARGET_FORM_ID = 'group-iq-target-form'
 
@@ -82,43 +74,52 @@ type GroupIqTargetDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   options?: GroupIqOptions
-  /** The target being edited; absent when adding one. */
-  target?: GroupIqTarget | null
+  /** The group being edited, with every check it has; absent when adding a group. */
+  row?: GroupIqBoardRow | null
   isSaving?: boolean
   /** Rejects when the save fails, which keeps the dialog open. */
-  onSubmit: (input: GroupIqTargetInput) => Promise<void>
+  onSubmit: (input: GroupIqGroupChecksInput) => Promise<void>
 }
 
+/**
+ * Add a group, or edit one. What belongs to the card, the group, the icon,
+ * the row tag and the quiet hours, is written once. What belongs to a check,
+ * the service, the scope, the model and the interval, is written for the
+ * first check, and for each further one once mixed checking is turned on: a
+ * group checked by several services or models is checked once an interval
+ * and turns over to the next of them each time.
+ */
 export function GroupIqTargetDialog(props: GroupIqTargetDialogProps) {
   const { t } = useTranslation()
-  const { options, target } = props
+  const { options, row } = props
   const isSaving = props.isSaving ?? false
-  const isEditMode = target != null
-  const targetSchema = createTargetSchema(t, options)
+  const isEditMode = row != null
+  const resolver = useMemo(() => groupChecksResolver(t, options), [t, options])
 
-  const form = useForm<GroupIqTargetFormInput, unknown, GroupIqTargetInput>({
-    resolver: zodResolver(targetSchema),
-    defaultValues: defaultTargetInput(options ?? emptyOptions()),
+  const form = useForm<
+    GroupIqGroupChecksFormInput,
+    unknown,
+    GroupIqGroupChecksFormValues
+  >({
+    resolver,
+    defaultValues: defaultGroupChecksInput(options ?? emptyOptions()),
   })
 
   useEffect(() => {
     if (!props.open) return
     form.reset(
-      target
-        ? targetToInput(target)
-        : defaultTargetInput(options ?? emptyOptions())
+      row
+        ? groupChecksToInput(row)
+        : defaultGroupChecksInput(options ?? emptyOptions())
     )
-  }, [form, options, props.open, target])
+    // The form is reset when it opens and for the group it is opened for.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [form, props.open, row])
 
   const group = form.watch('group')
-  const providerName = form.watch('provider') ?? 'chanshui'
-  const scope = form.watch('scope') ?? 'reasoning'
-  const provider = findProvider(options, providerName)
-  const scopes = provider?.scopes ?? ['reasoning']
-  function scopeLabel(value: GroupIqScope) {
-    if (value === 'audit') return t('Full audit')
-    return t('Reasoning and vision')
-  }
+  const mixed = form.watch('mixed')
+  const checks = form.watch('checks')
+  const ids = row?.checks.map((check) => check.target.id) ?? []
 
   const groupOptions = useMemo<ComboboxInputOption[]>(() => {
     const checkable = options?.checkable ?? {}
@@ -135,27 +136,56 @@ export function GroupIqTargetDialog(props: GroupIqTargetDialogProps) {
       }))
   }, [options, t])
 
-  const modelOptions = useMemo<ComboboxInputOption[]>(() => {
-    const names = options?.models_by_group?.[group] ?? []
-    return names.map((name) => ({ value: name, label: name }))
-  }, [group, options])
-
   function changeGroup(next: string | null) {
     if (!next || next === group) return
     form.setValue('group', next, { shouldDirty: true })
-    const name = form.getValues('model_name')
-    if (!options?.models_by_group?.[next]?.includes(name)) {
-      form.setValue('model_name', '')
+    // A model is the gateway's name in the group, so a model that the next
+    // group does not serve is cleared, in every check.
+    const serves = options?.models_by_group?.[next] ?? []
+    checks.forEach((check, index) => {
+      if (!serves.includes(check.model_name)) {
+        form.setValue(`checks.${index}.model_name`, '', { shouldDirty: true })
+      }
+    })
+  }
+
+  /** The interval of the first check, which a new check starts with. A number is typed before it reaches the form, as the field's own value may still be text. */
+  function firstInterval(): number {
+    const value = Number(form.getValues('checks')[0]?.interval_minutes)
+    return Number.isFinite(value) && value > 0 ? value : 60
+  }
+
+  /** Turning mixed checking off keeps the first check; the others are not saved. */
+  function toggleMixed(on: boolean) {
+    form.setValue('mixed', on, { shouldDirty: true, shouldValidate: on })
+    if (on && checks.length < 2) {
+      const first = form.getValues('checks')[0]
+      if (first) {
+        form.setValue('checks', [first, newCheckInput(firstInterval())])
+      }
     }
   }
 
-  const handleSubmit = async (values: GroupIqTargetInput) => {
-    // Where the check is sent is the service's own address. The form never
+  function addCheck() {
+    form.setValue(
+      'checks',
+      [...form.getValues('checks'), newCheckInput(firstInterval())],
+      { shouldDirty: true }
+    )
+  }
+
+  function removeCheck(index: number) {
+    const rest = form.getValues('checks').filter((_, at) => at !== index)
+    form.setValue('checks', rest, { shouldDirty: true })
+    // The checks left keep their models, so nothing else changes; if one is
+    // left, mixed checking is off, as one check is all there is.
+    if (rest.length < 2) form.setValue('mixed', false, { shouldDirty: true })
+  }
+
+  const handleSubmit = async (values: GroupIqGroupChecksFormValues) => {
+    // Where each check is sent is its service's own address. The form never
     // asks for it, and the server ignores whatever a request carries.
-    await props.onSubmit({
-      ...values,
-      provider_endpoint: provider?.address ?? '',
-    })
+    await props.onSubmit(groupChecksInputToRequest(values, ids))
   }
 
   return (
@@ -191,92 +221,7 @@ export function GroupIqTargetDialog(props: GroupIqTargetDialogProps) {
           onSubmit={form.handleSubmit(handleSubmit)}
           className='space-y-4'
         >
-          <FormField
-            control={form.control}
-            name='provider'
-            render={({ field }) => (
-              <FormItem>
-                <FormLabel>{t('Detection service')}</FormLabel>
-                <Select
-                  items={(options?.providers ?? []).map((item) => ({
-                    value: item.name,
-                    label: providerLabel(item.name, t),
-                  }))}
-                  value={field.value}
-                  onValueChange={(value) => {
-                    const next = (options?.providers ?? []).find(
-                      (item) => item.name === value
-                    )
-                    if (next && next.name !== field.value) {
-                      // Another service checks with other fields: switching
-                      // puts the new service's first valid choice in each of
-                      // them. The group and the interval are the
-                      // administrator's and are left as they are.
-                      form.setValue('provider', next.name)
-                      const nextScope = next.scopes.includes(scope)
-                        ? scope
-                        : (next.scopes[0] ?? 'reasoning')
-                      form.setValue('scope', nextScope)
-                      form.setValue('provider_endpoint', next.address ?? '')
-                      const defaults = providerFormDefaults(options, next.name)
-                      form.setValue('model_name', defaults.model_name)
-                    }
-                  }}
-                >
-                  <FormControl>
-                    <SelectTrigger className='w-full'>
-                      <SelectValue />
-                    </SelectTrigger>
-                  </FormControl>
-                  <SelectContent alignItemWithTrigger={false}>
-                    {(options?.providers ?? []).map((item) => (
-                      <SelectItem key={item.name} value={item.name}>
-                        {providerLabel(item.name, t)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <FormMessage />
-              </FormItem>
-            )}
-          />
-
-          {scopes.length > 1 && (
-            <FormField
-              control={form.control}
-              name='scope'
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('What to check')}</FormLabel>
-                  <Select
-                    items={scopes.map((item) => ({
-                      value: item,
-                      label: scopeLabel(item),
-                    }))}
-                    value={field.value}
-                    onValueChange={(value) => {
-                      if (value !== null) field.onChange(value)
-                    }}
-                  >
-                    <FormControl>
-                      <SelectTrigger className='w-full'>
-                        <SelectValue />
-                      </SelectTrigger>
-                    </FormControl>
-                    <SelectContent alignItemWithTrigger={false}>
-                      {scopes.map((item) => (
-                        <SelectItem key={item} value={item}>
-                          {scopeLabel(item)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-          )}
-
+          {/* What belongs to the card */}
           <FormField
             control={form.control}
             name='group'
@@ -294,33 +239,6 @@ export function GroupIqTargetDialog(props: GroupIqTargetDialogProps) {
                     // then would hide the selected group behind an empty
                     // search box.
                     openOnFocus={false}
-                  />
-                </FormControl>
-                <FormMessage />
-              </FormItem>
-            )}
-          />
-
-          <FormField
-            control={form.control}
-            name='model_name'
-            render={({ field }) => (
-              <FormItem>
-                <FormLabel>{t('Model')}</FormLabel>
-                <FormControl>
-                  <Combobox
-                    options={modelOptions}
-                    disabled={!group}
-                    value={field.value}
-                    onValueChange={(value) => {
-                      field.onChange(value ?? '')
-                    }}
-                    placeholder={
-                      group
-                        ? t('Model name this gateway serves')
-                        : t('Select a group')
-                    }
-                    allowCustomValue
                   />
                 </FormControl>
                 <FormMessage />
@@ -358,31 +276,6 @@ export function GroupIqTargetDialog(props: GroupIqTargetDialogProps) {
                     {...field}
                   />
                 </FormControl>
-                <FormDescription>
-                  {t(
-                    'Cards with the same tag sit on the same board row. Leave empty to place by order alone.'
-                  )}
-                </FormDescription>
-                <FormMessage />
-              </FormItem>
-            )}
-          />
-
-          <FormField
-            control={form.control}
-            name='interval_minutes'
-            render={({ field }) => (
-              <FormItem>
-                <FormLabel>{t('Check interval (minutes)')}</FormLabel>
-                <FormControl>
-                  <Input
-                    type='number'
-                    min={options?.min_interval}
-                    max={options?.max_interval}
-                    step='1'
-                    {...safeNumberFieldProps(field)}
-                  />
-                </FormControl>
                 <FormMessage />
               </FormItem>
             )}
@@ -414,10 +307,77 @@ export function GroupIqTargetDialog(props: GroupIqTargetDialogProps) {
                 />
               ))}
             </div>
-            <p className='text-muted-foreground text-xs'>
-              {t('Use the same time for both to allow checks all day.')}
-            </p>
           </fieldset>
+
+          {/* What belongs to each check */}
+          <div className='space-y-3'>
+            {isEditMode && (
+              <FormField
+                control={form.control}
+                name='mixed'
+                render={({ field }) => (
+                  <FormItem className='space-y-2'>
+                    <FormLabel className='flex items-center justify-between gap-3 font-medium'>
+                      <span>{t('Mixed checking')}</span>
+                      <Switch
+                        size='sm'
+                        checked={field.value}
+                        onCheckedChange={toggleMixed}
+                        aria-label={t('Mixed checking')}
+                      />
+                    </FormLabel>
+                  </FormItem>
+                )}
+              />
+            )}
+
+            {/* With mixed checking off only the first check is saved, so only
+                it is shown: the others stay in the form, and come back as
+                they were if it is turned on again before the dialog closes. */}
+            {checks
+              .filter((_, index) => mixed || index === 0)
+              .map((check) => {
+                const index = checks.indexOf(check)
+                return (
+                  <div
+                    key={check.key}
+                    className='border-border space-y-4 rounded-xl border p-3'
+                  >
+                    {checks.length > 1 && (
+                      <p className='text-muted-foreground text-xs font-medium'>
+                        {t('Check {{number}}', { number: index + 1 })}
+                      </p>
+                    )}
+                    <GroupIqCheckFields
+                      form={form}
+                      index={index}
+                      options={options}
+                      group={group}
+                      otherModels={checks
+                        .filter((_, at) => at !== index)
+                        .map((other) => other.model_name.trim())
+                        .filter((name) => name !== '')}
+                      onRemove={
+                        index === 0 ? undefined : () => removeCheck(index)
+                      }
+                    />
+                  </div>
+                )
+              })}
+
+            {mixed && (
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                className='w-full'
+                onClick={addCheck}
+              >
+                <Plus className='mr-2 size-4' aria-hidden='true' />
+                {t('Add another check')}
+              </Button>
+            )}
+          </div>
         </form>
       </Form>
     </Dialog>

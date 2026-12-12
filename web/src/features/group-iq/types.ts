@@ -51,7 +51,7 @@ export type GroupIqTarget = {
   scope: GroupIqScope | ''
   /** The board position an administrator dragged the card to. */
   sort_order: number
-  /** A free label: cards that share it sit on the same board row. Empty is untagged. */
+  /** A free label: cards that share it sit on the same board row, under a heading that is the tag. Empty is untagged. */
   row_tag: string
   enabled: boolean
   last_run_at: number
@@ -152,9 +152,66 @@ export type GroupIqTriggerResult = {
   status: string
 }
 
-/** One card of the board: a target, its latest result and its recent checks, oldest first. */
-export type GroupIqBoardRow = {
+/** The four figures a channel's status is read from over a span of time. A figure is absent when nothing in the span could measure it. */
+export type GroupChannelFigures = {
+  /** Successful requests as a share of all requests, in percent. */
+  availability?: number
+  /** Cached tokens as a share of the input tokens of the requests that read a cache, in percent. */
+  cache_hit_rate?: number
+  /** Output tokens per second of generation. */
+  tokens_per_second?: number
+  /** The mean time to the first token of a streamed answer, in milliseconds. */
+  first_token_ms?: number
+  /** How many requests ended in the span; 0 means the span was idle. */
+  requests: number
+}
+
+/** What is one check's own, as the gateway takes it: the service, the scope, the model and the interval. `id` names a check already on the board and is absent for one to be made. */
+export type GroupIqCheckInput = Pick<
+  GroupIqTargetInput,
+  'provider' | 'scope' | 'model_name' | 'provider_endpoint' | 'interval_minutes'
+> & { id?: number }
+
+/** Every check of one group, sent together so that the group is saved whole or not at all. */
+export type GroupIqGroupChecksInput = {
+  group: string
+  icon: string
+  quiet_start: string
+  quiet_end: string
+  row_tag: string
+  checks: GroupIqCheckInput[]
+}
+
+/** One slice of the channel's status window, and what it measured. */
+export type GroupChannelSlice = {
+  /** When the slice begins, as a Unix timestamp in seconds. */
+  start_ts: number
+} & GroupChannelFigures
+
+/** One check of a group: the target that schedules it, with its latest result and its recent checks oldest first. */
+export type GroupIqCheck = {
   target: GroupIqTarget
   run?: GroupIqRun
   history: GroupIqRun[]
+}
+
+/** One card of the board: a group, every check made on it, and the channel's status window in slices. */
+export type GroupIqBoardRow = {
+  /** The group the card is for. */
+  group: string
+  /** Every check of the group, in the order the board keeps. One group, however many services or models check it. */
+  checks: GroupIqCheck[]
+  /** The card's icon and row tag, which its checks share; the first check's are read. */
+  icon: string
+  vendor_icon?: string
+  group_description?: string
+  group_ratio?: number
+  price_currency?: string
+  /** The board position an administrator dragged the card to. */
+  sort_order: number
+  row_tag: string
+  /** The status window in slices of equal length, oldest first. */
+  slices: GroupChannelSlice[]
+  /** The four figures over the whole of that window. The card's state badge reads these. */
+  window: GroupChannelFigures
 }

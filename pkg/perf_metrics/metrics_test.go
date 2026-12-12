@@ -317,6 +317,50 @@ func TestPerformanceAggregationAndFlush(t *testing.T) {
 					require.Equal(t, GroupRates{}, rates["empty"])
 				}
 			})
+			t.Run("speed figures are kept apart from success", func(t *testing.T) {
+				speed := "speed-test"
+				for _, sample := range []Sample{
+					// A good request: 300 tokens in 3 seconds, first token after 900 ms.
+					{Group: speed, Success: true, OutputTokens: 300, GenerationMs: 3000, HasTtft: true, TtftMs: 900},
+					// A request that failed after producing tokens still counts towards speed.
+					{Group: speed, Success: false, OutputTokens: 100, GenerationMs: 1000, HasTtft: true, TtftMs: 300},
+					// No tokens, no time, or neither: left out of the speed figures.
+					{Group: speed, Success: true, OutputTokens: 0, GenerationMs: 2000, HasTtft: true, TtftMs: 200},
+					{Group: speed, Success: true, OutputTokens: 50, GenerationMs: 0, HasTtft: false},
+					// A reported first-token time below zero is not a measurement.
+					{Group: speed, Success: true, OutputTokens: 20, GenerationMs: 400, HasTtft: true, TtftMs: -1},
+					// Only a first-token time, and only speed: each is kept on its own.
+					{Group: speed, Success: true, HasTtft: true, TtftMs: 500},
+					{Group: speed, Success: true, OutputTokens: 80, GenerationMs: 2000},
+				} {
+					recordGroupRate(sample)
+				}
+				FlushGroupRates()
+
+				// The samples were recorded in a run, so they may share a second
+				// or straddle one: what matters is what the rows add up to.
+				var rows []model.GroupPerfSecond
+				require.NoError(t, model.DB.Where("`group` = ?", speed).Find(&rows).Error)
+				require.NotEmpty(t, rows)
+				var sum model.GroupPerfSecond
+				for _, row := range rows {
+					sum.RequestCount += row.RequestCount
+					sum.OutputTokens += row.OutputTokens
+					sum.GenerationMs += row.GenerationMs
+					sum.TtftSumMs += row.TtftSumMs
+					sum.TtftCount += row.TtftCount
+				}
+				assert.Equal(t, int64(7), sum.RequestCount)
+				// 300 + 100 + 20 + 80 tokens, and 3 + 1 + 0.4 + 2 seconds.
+				assert.Equal(t, int64(500), sum.OutputTokens)
+				assert.Equal(t, int64(6400), sum.GenerationMs)
+				assert.InDelta(t, 78.125, float64(sum.OutputTokens)/(float64(sum.GenerationMs)/1000), 1e-9,
+					"tokens per second over the hour, not a mean of per-request speeds")
+				// 900 + 300 + 200 + 500 ms over four requests.
+				assert.Equal(t, int64(1900), sum.TtftSumMs)
+				assert.Equal(t, int64(4), sum.TtftCount)
+				assert.InDelta(t, 475.0, float64(sum.TtftSumMs)/float64(sum.TtftCount), 1e-9)
+			})
 			t.Run("recent models are summarized over their status sample hours", func(t *testing.T) {
 				for i := range 26 {
 					require.NoError(t, model.UpsertPerfMetric(&model.PerfMetric{

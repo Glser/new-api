@@ -36,6 +36,12 @@ var groupIQPermissionRoutes = []permissionRoute{
 	{method: http.MethodGet, path: "/:id/runs", permission: authz.GroupIQRead, handler: controller.GetGroupIQRuns},
 	{method: http.MethodPost, path: "/:id/check", permission: authz.GroupIQOperate, handler: controller.TriggerGroupIQCheck},
 	{method: http.MethodPut, path: "/order", permission: authz.GroupIQWrite, handler: controller.ReorderGroupIQTargets},
+	// The group is in the body, not the path: a group's name can hold any
+	// character. It comes before "/:id", or "enabled" would be read as an id.
+	{method: http.MethodPut, path: "/enabled", permission: authz.GroupIQWrite, handler: controller.SetGroupIQChecksEnabled},
+	{method: http.MethodDelete, path: "/checks", permission: authz.GroupIQWrite, handler: controller.DeleteGroupIQChecks},
+	// Before "/:id", or "checks" would be read as an id.
+	{method: http.MethodPut, path: "/checks", permission: authz.GroupIQWrite, handler: controller.SaveGroupIQChecks},
 	{method: http.MethodPut, path: "/:id/enabled", permission: authz.GroupIQWrite, handler: controller.SetGroupIQTargetEnabled},
 	{method: http.MethodPut, path: "/:id", permission: authz.GroupIQWrite, handler: controller.UpdateGroupIQTarget},
 	{method: http.MethodDelete, path: "/:id", permission: authz.GroupIQWrite, handler: controller.DeleteGroupIQTarget},

@@ -30,12 +30,14 @@ import {
 } from '@/lib/admin-permissions'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
+import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
   addGroupIqTarget,
-  deleteGroupIqTarget,
+  deleteGroupIqChecks,
   getGroupIqOptions,
+  saveGroupIqChecks,
   triggerGroupIqCheck,
   updateGroupIqTarget,
 } from './api'
@@ -49,15 +51,62 @@ import {
 } from './components/group-iq-row-actions'
 import { GroupIqTargetDialog } from './components/group-iq-target-dialog'
 import {
+  BOARD_REFRESH_MS,
   useGroupIqBoard,
   useReorderGroupIqBoard,
 } from './hooks/use-group-iq-board'
-import { GROUP_IQ_RESOURCE, groupIqQueryKeys } from './lib'
+import { GROUP_IQ_RESOURCE, groupIqQueryKeys, nextCheckOf } from './lib'
 import type {
   GroupIqBoardRow,
+  GroupIqCheck,
+  GroupIqGroupChecksInput,
   GroupIqTarget,
   GroupIqTargetInput,
 } from './types'
+
+/** Says that the board refreshes itself, and when. It is not a control: nobody has to remember to press it. */
+function BoardRefreshStatus(props: { refreshing: boolean }) {
+  const { t } = useTranslation()
+  // Both sentences are drawn, the shorter one invisibly, so the note takes
+  // the width of the wider one whatever it says. Swapping a shorter sentence
+  // in for a moment otherwise pulls the buttons beside it sideways.
+  const refreshingText = t('Refreshing…')
+  const idleText = t('Auto-refreshing every {{minutes}} min', {
+    minutes: BOARD_REFRESH_MS / 60000,
+  })
+  return (
+    <span
+      role='status'
+      aria-live='polite'
+      className='text-muted-foreground flex items-center gap-2 text-xs'
+    >
+      <RefreshCcw
+        aria-hidden='true'
+        className={props.refreshing ? 'size-3.5 animate-spin' : 'size-3.5'}
+      />
+      <span className='grid'>
+        <span
+          aria-hidden={props.refreshing ? undefined : true}
+          className={cn(
+            'col-start-1 row-start-1',
+            !props.refreshing && 'invisible'
+          )}
+        >
+          {refreshingText}
+        </span>
+        <span
+          aria-hidden={props.refreshing ? true : undefined}
+          className={cn(
+            'col-start-1 row-start-1',
+            props.refreshing && 'invisible'
+          )}
+        >
+          {idleText}
+        </span>
+      </span>
+    </span>
+  )
+}
 
 function useGroupIqOptions(enabled: boolean) {
   return useQuery({
@@ -80,12 +129,18 @@ function useGroupIqMutations() {
   const refreshBoard = () =>
     queryClient.invalidateQueries({ queryKey: groupIqQueryKeys.board() })
 
+  // What is saved: one target on its own, or a group with every check of it.
+  // The kind is said outright, as a target without an id has no key to tell
+  // it by.
+  type SaveOne = { kind: 'one'; targetId?: number; input: GroupIqTargetInput }
+  type SaveGroup = { kind: 'group'; input: GroupIqGroupChecksInput }
+
   const save = useMutation({
-    mutationFn: async (variables: {
-      targetId?: number
-      input: GroupIqTargetInput
-    }) => {
-      if (variables.targetId === undefined) {
+    mutationFn: async (variables: SaveOne | SaveGroup) => {
+      if (variables.kind === 'group') {
+        // A group on the board, with every check of it.
+        await saveGroupIqChecks(variables.input)
+      } else if (variables.targetId === undefined) {
         await addGroupIqTarget(variables.input)
       } else {
         await updateGroupIqTarget(variables.targetId, variables.input)
@@ -101,7 +156,7 @@ function useGroupIqMutations() {
   })
 
   const remove = useMutation({
-    mutationFn: (targetId: number) => deleteGroupIqTarget(targetId),
+    mutationFn: (group: string) => deleteGroupIqChecks(group),
     onSuccess: async () => {
       toast.success(t('Detection target deleted'))
       queryClient.removeQueries({ queryKey: groupIqQueryKeys.runLists() })
@@ -152,53 +207,74 @@ export function GroupIq() {
 
   const [targetDialog, setTargetDialog] = useState<{
     open: boolean
-    target: GroupIqTarget | null
-  }>({ open: false, target: null })
-  const [checkTarget, setCheckTarget] = useState<GroupIqTarget | null>(null)
-  const [deleteTarget, setDeleteTarget] = useState<GroupIqTarget | null>(null)
+    /** The group being edited, with every check of it; null when adding a group. */
+    row: GroupIqBoardRow | null
+  }>({ open: false, row: null })
+  // The check that was asked for, with every check of its group: a group
+  // checked by several services or models lets the reader choose which to run.
+  const [checkRequest, setCheckRequest] = useState<{
+    target: GroupIqTarget
+    checks: GroupIqCheck[]
+  } | null>(null)
+  // The card whose removal was asked for; null closes the dialog.
+  const [deleteRow, setDeleteRow] = useState<GroupIqBoardRow | null>(null)
 
-  const openCreateDialog = () => setTargetDialog({ open: true, target: null })
+  const openCreateDialog = () => setTargetDialog({ open: true, row: null })
 
+  // Every control stands for the group: mixed checking is one check that
+  // turns over between the group's services or models, so the card is edited
+  // and removed as one and not a check at a time.
   const cardActions: GroupIqCardActions = {
     canWrite,
-    onEdit: (target) => setTargetDialog({ open: true, target }),
-    onDelete: (target) => setDeleteTarget(target),
+    // The dialog edits a group with all of its checks, so it is given the card.
+    onEdit: (row) => setTargetDialog({ open: true, row }),
+    onDelete: (row) => setDeleteRow(row),
   }
 
   // A regular user only reads results, so a card shows them no controls.
   const showControls = canOperate || canWrite
 
-  const renderCardActions = (row: GroupIqBoardRow): ReactElement => (
-    <>
-      {canOperate && (
-        <GroupIqCheckButton
-          target={row.target}
-          disabled={check.isPending}
-          onClick={() => setCheckTarget(row.target)}
-        />
-      )}
-      {canWrite && (
-        <GroupIqEnabledSwitch target={row.target} disabled={remove.isPending} />
-      )}
-      {canWrite && (
-        <GroupIqCardMenu target={row.target} actions={cardActions} />
-      )}
-    </>
-  )
+  // The controls of one card, all of them the group's. A card is only drawn
+  // with controls by an administrator who may use at least one of them.
+  const renderCardActions = (row: GroupIqBoardRow): ReactElement | null => {
+    const first = row.checks[0]
+    if (!first) return null
+    return (
+      <>
+        {canOperate && (
+          <GroupIqCheckButton
+            disabled={check.isPending}
+            onClick={() =>
+              setCheckRequest({
+                target: nextCheckOf(row.checks)?.target ?? first.target,
+                checks: row.checks,
+              })
+            }
+          />
+        )}
+        {canWrite && (
+          <GroupIqEnabledSwitch
+            checks={row.checks}
+            disabled={remove.isPending}
+          />
+        )}
+        {canWrite && <GroupIqCardMenu row={row} actions={cardActions} />}
+      </>
+    )
+  }
 
   const deleteConfirm = () => {
-    if (!deleteTarget) return
-    const targetId = deleteTarget.id
-    remove.mutate(targetId, {
-      onSuccess: () => setDeleteTarget(null),
+    if (!deleteRow) return
+    remove.mutate(deleteRow.group, {
+      onSuccess: () => setDeleteRow(null),
     })
   }
 
-  const startCheck = async (typedKey: string | undefined) => {
-    const targetId = checkTarget?.id
-    if (targetId === undefined) return
+  // The check to run is the one chosen in the dialog, which for a group with
+  // several checks need not be the one whose button was pressed.
+  const startCheck = async (targetId: number, typedKey: string | undefined) => {
     await check.mutateAsync({ targetId, typedKey })
-    setCheckTarget(null)
+    setCheckRequest(null)
   }
 
   return (
@@ -226,21 +302,7 @@ export function GroupIq() {
               {t('Add detection target')}
             </Button>
           )}
-          <Button
-            size='sm'
-            variant='ghost'
-            disabled={boardQuery.isFetching}
-            onClick={() => void boardQuery.refetch()}
-          >
-            <RefreshCcw
-              className={
-                boardQuery.isFetching
-                  ? 'mr-2 h-4 w-4 animate-spin'
-                  : 'mr-2 h-4 w-4'
-              }
-            />
-            {t('Refresh')}
-          </Button>
+          <BoardRefreshStatus refreshing={boardQuery.isFetching} />
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
           <GroupIqBoard
@@ -250,15 +312,15 @@ export function GroupIq() {
             onRetry={boardQuery.refetch}
             renderCardActions={showControls ? renderCardActions : undefined}
             canSort={canWrite}
-            onReorder={(ids) => {
-              reorder.mutate(ids, {
-                onError: (error: Error) => {
-                  handleServerError(
-                    error,
-                    t('Failed to save the card order')
-                  )
-                },
-              })
+            onReorder={(ids, tags) => {
+              reorder.mutate(
+                { cardIds: ids, tags },
+                {
+                  onError: (error: Error) => {
+                    handleServerError(error, t('Failed to save the card order'))
+                  },
+                }
+              )
             }}
             emptyState={
               canWrite ? (
@@ -286,37 +348,57 @@ export function GroupIq() {
           setTargetDialog((previous) => ({ ...previous, open }))
         }
         options={optionsQuery.data}
-        target={targetDialog.target}
+        row={targetDialog.row}
         isSaving={save.isPending}
         onSubmit={async (input) => {
-          await save.mutateAsync({ targetId: targetDialog.target?.id, input })
-          setTargetDialog({ open: false, target: null })
+          if (targetDialog.row) {
+            // A group on the board is saved with all of its checks at once.
+            await save.mutateAsync({ kind: 'group', input })
+          } else {
+            // A new group starts with its first check, added as a target.
+            const first = input.checks[0]
+            if (!first) return
+            await save.mutateAsync({
+              kind: 'one',
+              input: {
+                group: input.group,
+                icon: input.icon,
+                row_tag: input.row_tag,
+                quiet_start: input.quiet_start,
+                quiet_end: input.quiet_end,
+                provider: first.provider,
+                scope: first.scope,
+                model_name: first.model_name,
+                provider_endpoint: first.provider_endpoint,
+                interval_minutes: first.interval_minutes,
+              },
+            })
+          }
+          setTargetDialog({ open: false, row: null })
         }}
       />
 
       <GroupIqCheckDialog
-        target={checkTarget}
+        target={checkRequest?.target ?? null}
+        checks={checkRequest?.checks ?? []}
         isChecking={check.isPending}
         onOpenChange={(open) => {
-          if (!open) setCheckTarget(null)
+          if (!open) setCheckRequest(null)
         }}
         onSubmit={startCheck}
       />
 
       <ConfirmDialog
-        open={deleteTarget != null}
+        open={deleteRow != null}
         onOpenChange={(open) => {
-          if (!open) setDeleteTarget(null)
+          if (!open) setDeleteRow(null)
         }}
         title={t('Delete detection target')}
         desc={
           <p>
             {t(
-              'Stop checking {{group}} with {{model}}? Its check history is deleted too.',
-              {
-                group: deleteTarget?.group ?? '',
-                model: deleteTarget?.model_name ?? '',
-              }
+              'Stop checking {{group}}? Every check of it and its check history are deleted too.',
+              { group: deleteRow?.group ?? '' }
             )}
           </p>
         }

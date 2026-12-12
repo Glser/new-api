@@ -62,6 +62,14 @@ type GroupPerfSecond struct {
 	SuccessCount    int64
 	HitInputTokens  int64
 	CacheReadTokens int64
+	// OutputTokens and GenerationMs are summed over the same requests, so
+	// their quotient is the group's tokens per second over the second.
+	OutputTokens int64
+	GenerationMs int64
+	// TtftSumMs and TtftCount are summed over the requests that reported a
+	// first-token time, so their quotient is the mean first-token time.
+	TtftSumMs int64
+	TtftCount int64
 }
 
 func SaveGroupPerfSeconds(rows []GroupPerfSecond) error {
@@ -69,8 +77,11 @@ func SaveGroupPerfSeconds(rows []GroupPerfSecond) error {
 		return nil
 	}
 	return DB.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "bucket_ts"}, {Name: "group"}, {Name: "writer"}},
-		DoUpdates: clause.AssignmentColumns([]string{"request_count", "success_count", "hit_input_tokens", "cache_read_tokens"}),
+		Columns: []clause.Column{{Name: "bucket_ts"}, {Name: "group"}, {Name: "writer"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"request_count", "success_count", "hit_input_tokens", "cache_read_tokens",
+			"output_tokens", "generation_ms", "ttft_sum_ms", "ttft_count",
+		}),
 	}).CreateInBatches(rows, 100).Error
 }
 
@@ -92,6 +103,205 @@ func GetGroupPerfTotals(groups []string, startExclusive, endInclusive int64) ([]
 		Select("?, SUM(request_count) AS request_count, SUM(success_count) AS success_count, SUM(hit_input_tokens) AS hit_input_tokens, SUM(cache_read_tokens) AS cache_read_tokens", groupColumn).
 		Where("? IN ? AND bucket_ts > ? AND bucket_ts <= ?", groupColumn, groups, startExclusive, endInclusive).
 		Group("group").Scan(&rows).Error
+	return rows, err
+}
+
+// GroupPerfSlice is one measured slice of a group: when the slice begins and
+// the sums the four figures are worked out from.
+type GroupPerfSlice struct {
+	Group           string
+	SliceStart      int64
+	RequestCount    int64
+	SuccessCount    int64
+	HitInputTokens  int64
+	CacheReadTokens int64
+	OutputTokens    int64
+	GenerationMs    int64
+	TtftSumMs       int64
+	TtftCount       int64
+}
+
+// sliceStartOf is the start of the slice a second lies in: the second taken
+// down to the nearest multiple of the slice's length.
+func sliceStartOf(sliceSeconds int64) clause.Expr {
+	return clause.Expr{SQL: "(bucket_ts - (bucket_ts % ?))", Vars: []interface{}{sliceSeconds}}
+}
+
+// GetLatestGroupPerfSlices returns, for each group asked for, its newest
+// `keep` slices that hold a request, oldest first. A slice is the whole of
+// `sliceSeconds` from one multiple of it, so a slice always runs from one
+// whole slice's start to the next. Slices with no request are not returned
+// and do not count: a group that was quiet for a day shows the slices from
+// before that day, and nothing in between. A group with no request ever has
+// no rows.
+//
+// A group is read on its own, in two plain steps: the starts of its newest
+// `keep` slices, then the sums of the slices that start then or later. There
+// are a few groups on a board, and a grouped query cannot limit each group
+// by itself without a query inside a query.
+func GetLatestGroupPerfSlices(groups []string, sliceSeconds int64, keep int) ([]GroupPerfSlice, error) {
+	var rows []GroupPerfSlice
+	if len(groups) == 0 || sliceSeconds <= 0 || keep <= 0 {
+		return rows, nil
+	}
+	groupColumn := clause.Column{Name: "group"}
+	for _, group := range groups {
+		// The starts of the group's newest `keep` slices that hold a row.
+		// Grouping by the name the start is listed under is plain text, and
+		// every database supported here accepts it.
+		var starts []int64
+		err := DB.Model(&GroupPerfSecond{}).
+			Select("? AS slice_start", sliceStartOf(sliceSeconds)).
+			Where("? = ?", groupColumn, group).
+			Group("slice_start").
+			Order("slice_start desc").
+			Limit(keep).
+			Pluck("slice_start", &starts).Error
+		if err != nil {
+			return nil, err
+		}
+		if len(starts) == 0 {
+			continue
+		}
+		oldest := starts[len(starts)-1]
+		// The sums of those slices. The group is known here, so it is not
+		// read back: writing its column by hand would need each database's
+		// own quoting.
+		var sums []struct {
+			SliceStart      int64
+			RequestCount    int64
+			SuccessCount    int64
+			HitInputTokens  int64
+			CacheReadTokens int64
+			OutputTokens    int64
+			GenerationMs    int64
+			TtftSumMs       int64
+			TtftCount       int64
+		}
+		err = DB.Model(&GroupPerfSecond{}).
+			Select("? AS slice_start, "+
+				"SUM(request_count) AS request_count, SUM(success_count) AS success_count, "+
+				"SUM(hit_input_tokens) AS hit_input_tokens, SUM(cache_read_tokens) AS cache_read_tokens, "+
+				"SUM(output_tokens) AS output_tokens, SUM(generation_ms) AS generation_ms, "+
+				"SUM(ttft_sum_ms) AS ttft_sum_ms, SUM(ttft_count) AS ttft_count",
+				sliceStartOf(sliceSeconds)).
+			Group("slice_start").
+			Where("? = ? AND bucket_ts >= ?", groupColumn, group, oldest).
+			Order("slice_start asc").
+			Find(&sums).Error
+		if err != nil {
+			return nil, err
+		}
+		for _, sum := range sums {
+			rows = append(rows, GroupPerfSlice{
+				Group: group, SliceStart: sum.SliceStart,
+				RequestCount: sum.RequestCount, SuccessCount: sum.SuccessCount,
+				HitInputTokens: sum.HitInputTokens, CacheReadTokens: sum.CacheReadTokens,
+				OutputTokens: sum.OutputTokens, GenerationMs: sum.GenerationMs,
+				TtftSumMs: sum.TtftSumMs, TtftCount: sum.TtftCount,
+			})
+		}
+	}
+	return rows, nil
+}
+
+// GroupPerfGroups lists every group that has a row, so that a cleanup can
+// be run for each of them.
+func GroupPerfGroups() ([]string, error) {
+	var groups []string
+	groupColumn := clause.Column{Name: "group"}
+	err := DB.Model(&GroupPerfSecond{}).
+		Distinct().
+		Where("? IS NOT NULL AND ? <> ''", groupColumn, groupColumn).
+		Order(clause.Column{Name: "group"}).
+		Pluck("group", &groups).Error
+	return groups, err
+}
+
+// PruneGroupPerfSlices is the cleanup that goes with GetLatestGroupPerfSlices.
+// For each group asked for it removes every row that lies before the start of
+// its `keep`-th newest slice, and leaves the rest. So a group keeps its newest
+// `keep` slices however long ago they were, quiet stretches in between
+// included, and loses an older one only when a newer one has taken its place.
+// The slice that is under way counts towards the `keep` and is never removed,
+// as it is the newest. A group with fewer than `keep` slices loses nothing.
+// It returns how many rows were removed.
+func PruneGroupPerfSlices(groups []string, sliceSeconds int64, keep int) (int64, error) {
+	if len(groups) == 0 || sliceSeconds <= 0 || keep <= 0 {
+		return 0, nil
+	}
+	groupColumn := clause.Column{Name: "group"}
+	var removed int64
+	for _, group := range groups {
+		var starts []int64
+		err := DB.Model(&GroupPerfSecond{}).
+			Select("? AS slice_start", sliceStartOf(sliceSeconds)).
+			Where("? = ?", groupColumn, group).
+			Group("slice_start").
+			Order("slice_start desc").
+			Offset(keep-1).
+			Limit(1).
+			Pluck("slice_start", &starts).Error
+		if err != nil {
+			return removed, err
+		}
+		if len(starts) == 0 {
+			continue
+		}
+		result := DB.Where("? = ? AND bucket_ts < ?", groupColumn, group, starts[0]).
+			Delete(&GroupPerfSecond{})
+		if result.Error != nil {
+			return removed, result.Error
+		}
+		removed += result.RowsAffected
+	}
+	return removed, nil
+}
+
+// GroupPerfBucketTotals is what one slice of an hour holds for one group: the
+// same sums as GroupPerfTotals, plus the ones the speed figures come from. A
+// group with no request in the slice has no row.
+type GroupPerfBucketTotals struct {
+	Group           string
+	BucketIndex     int
+	RequestCount    int64
+	SuccessCount    int64
+	HitInputTokens  int64
+	CacheReadTokens int64
+	OutputTokens    int64
+	GenerationMs    int64
+	TtftSumMs       int64
+	TtftCount       int64
+}
+
+// GetGroupPerfBucketTotals sums an hour for each group in bucketCount
+// consecutive slices of bucketSeconds, the first starting at startTs. The
+// window is [startTs, startTs + bucketCount*bucketSeconds): a second on a
+// slice's start belongs to that slice, and a second on its end to the next,
+// so the slices neither overlap nor leave a second out. A row is keyed by its
+// slice's position from 0 (oldest) to bucketCount-1 (newest), so a caller
+// lays the slices out without working out any time edge. A group with no
+// request in a slice has no row.
+func GetGroupPerfBucketTotals(groups []string, startTs int64, bucketSeconds int64, bucketCount int) ([]GroupPerfBucketTotals, error) {
+	var rows []GroupPerfBucketTotals
+	if len(groups) == 0 || bucketSeconds <= 0 || bucketCount <= 0 {
+		return rows, nil
+	}
+	// The group column is passed as a column, so the database's own quoting
+	// is used wherever this runs. The slices are grouped by the name the slice
+	// number is listed under, which the databases supported here all accept.
+	groupColumn := clause.Column{Name: "group"}
+	err := DB.Model(&GroupPerfSecond{}).
+		Select("?, (bucket_ts - ?) / ? AS bucket_index, "+
+			"SUM(request_count) AS request_count, SUM(success_count) AS success_count, "+
+			"SUM(hit_input_tokens) AS hit_input_tokens, SUM(cache_read_tokens) AS cache_read_tokens, "+
+			"SUM(output_tokens) AS output_tokens, SUM(generation_ms) AS generation_ms, "+
+			"SUM(ttft_sum_ms) AS ttft_sum_ms, SUM(ttft_count) AS ttft_count",
+			groupColumn, startTs, bucketSeconds).
+		Clauses(clause.GroupBy{Columns: []clause.Column{groupColumn, {Name: "bucket_index"}}}).
+		Where("? IN ? AND bucket_ts >= ? AND bucket_ts < ?",
+			groupColumn, groups, startTs, startTs+bucketSeconds*int64(bucketCount)).
+		Find(&rows).Error
 	return rows, err
 }
 
