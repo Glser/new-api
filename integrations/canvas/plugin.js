@@ -3,16 +3,16 @@
 export const meta = {
   apiVersion: 1,
   key: "canvas",
-  name: "Canvas Seedance",
+  name: "Canvas Video",
   icon: "text:CV",
-  version: "1.0.1",
+  version: "1.0.2",
   author: { name: "oioi" },
   description: {
-    en: "Canvas Seedance video generation with quote and idempotent submission",
-    zh: "Canvas Seedance 视频生成，支持先报价、幂等提交和结果下载",
+    en: "Canvas video generation with quote and idempotent submission",
+    zh: "Canvas 视频生成，支持先报价、幂等提交和结果下载",
   },
   baseUrl: "https://canvas.yydsapi.uno/api/v1/prot",
-  models: ["sd2.5-qd", "seedance-2.5"],
+  models: ["sd2.0-933-qt","sd2.5-qt","sd2.5-flash","sd2.0-fast-933-qt","sd2.0-933-op","sd2.5-op","sd2.5-flash-op","happywan-prime","sd2.0-933-qd","sd2.5-qd","canvas-minimax-h3","sd2.0-933-nsfw","sd2.0-fast-933-nsfw","sd2.0-mini-933-nsfw","sd2.5-nsfw"],
   fetchMode: "per_task",
   auth: "api_key",
   routes: [
@@ -23,13 +23,43 @@ export const meta = {
   usageSchema: {
     seconds: { type: "number", unit: "second", description: { en: "Requested video duration", zh: "请求视频时长" } },
     calls: { type: "number", unit: "count", unitLabel: { en: "video", zh: "个视频" }, description: { en: "Generated video count", zh: "生成视频数量" } },
-    resolution: { enum: ["480p", "720p", "1080p"], description: { en: "Requested resolution", zh: "请求分辨率" } },
+    resolution: { enum: ["480p", "720p", "1080p", "4k", "768P"], description: { en: "Requested resolution", zh: "请求分辨率" } },
     reference_video: { type: "boolean", description: { en: "Reference video included", zh: "包含参考视频" } },
   },
   usageExamples: [
     { label: "720p / 4s", facts: { seconds: 4, calls: 1, resolution: "720p", reference_video: false } },
     { label: "1080p / 8s", facts: { seconds: 8, calls: 1, resolution: "1080p", reference_video: false } },
   ],
+};
+
+
+function integerRange(start, end) {
+  const values = [];
+  for (let value = start; value <= end; value++) values.push(value);
+  return values;
+}
+
+const MODEL_REFERENCE_FIELDS = { imageUrls: "image", videoUrls: "video", audioUrls: "audio" };
+// The host registry already owns the public model ID `MiniMax-H3` through the
+// Hailuo plugin. Keep Canvas's observed upstream ID behind a Canvas-specific
+// public alias so both plugins can be registered at the same time.
+const MODEL_ALIASES = { "canvas-minimax-h3": "minimax-h3" };
+const VIDEO_MODEL_META = {
+  "sd2.0-933-qt": { durations: integerRange(4, 15), resolutions: ["480p", "720p", "1080p"], defaultResolution: "720p", referenceLimits: { image: 9, video: 3, audio: 3 } },
+  "sd2.5-qt": { durations: integerRange(4, 30), resolutions: ["480p", "720p", "1080p"], defaultResolution: "720p", referenceLimits: { image: 30, video: 10, audio: 10 } },
+  "sd2.5-flash": { durations: integerRange(4, 30), resolutions: ["480p", "720p"], defaultResolution: "720p", referenceLimits: { image: 10, video: 5, audio: 5 } },
+  "sd2.0-fast-933-qt": { durations: integerRange(4, 15), resolutions: ["480p", "720p"], defaultResolution: "720p", referenceLimits: { image: 9, video: 3, audio: 3 } },
+  "sd2.0-933-op": { durations: integerRange(4, 15), resolutions: ["480p", "720p", "1080p", "4k"], defaultResolution: "720p", referenceLimits: { image: 9, video: 3, audio: 3 } },
+  "sd2.5-op": { durations: integerRange(4, 30), resolutions: ["480p", "720p", "1080p", "4k"], defaultResolution: "720p", referenceLimits: { image: 30, video: 10, audio: 10 } },
+  "sd2.5-flash-op": { durations: integerRange(4, 30), resolutions: ["480p", "720p"], defaultResolution: "720p", referenceLimits: { image: 30, video: 10, audio: 10 } },
+  "happywan-prime": { durations: integerRange(4, 45), resolutions: ["480p", "720p", "1080p"], defaultResolution: "720p", referenceLimits: { image: 50, video: 10, audio: 10 } },
+  "sd2.0-933-qd": { durations: integerRange(4, 15), resolutions: ["480p", "720p"], defaultResolution: "720p", referenceLimits: { image: 9, video: 10, audio: 3 } },
+  "sd2.5-qd": { durations: integerRange(4, 30), resolutions: ["480p", "720p"], defaultResolution: "720p", referenceLimits: { image: 30, video: 10, audio: 10 } },
+  "minimax-h3": { durations: integerRange(4, 15), resolutions: ["768P"], defaultResolution: "768P", referenceLimits: { image: 9, video: 3, audio: 3 } },
+  "sd2.0-933-nsfw": { durations: integerRange(4, 15), resolutions: ["480p", "720p", "1080p", "4k"], defaultResolution: "720p", referenceLimits: { image: 9, video: 3, audio: 3 } },
+  "sd2.0-fast-933-nsfw": { durations: integerRange(4, 15), resolutions: ["480p", "720p"], defaultResolution: "720p", referenceLimits: { image: 9, video: 3, audio: 3 } },
+  "sd2.0-mini-933-nsfw": { durations: integerRange(4, 15), resolutions: ["480p", "720p"], defaultResolution: "720p", referenceLimits: { image: 9, video: 3, audio: 3 } },
+  "sd2.5-nsfw": { durations: integerRange(4, 30), resolutions: ["480p", "720p", "1080p"], defaultResolution: "720p", referenceLimits: { image: 30, video: 10, audio: 10 } },
 };
 
 function object(value) {
@@ -60,14 +90,47 @@ function references(value, named) {
   if (!object(value)) throw new Error("references must be an object");
   const result = {};
   for (const name of Object.keys(value)) {
-    if (!named && !["image", "video", "audio"].includes(name)) throw new Error("unsupported reference kind: " + name);
-    result[name] = assetIds(value[name], "references." + name);
+    const allowed = named ? Object.prototype.hasOwnProperty.call(MODEL_REFERENCE_FIELDS, name) : ["image", "video", "audio"].includes(name);
+    if (!allowed) throw new Error("unsupported reference kind: " + name);
+    result[name] = assetIds(value[name], (named ? "referenceFields." : "references.") + name);
   }
   return result;
 }
 
+function upstreamModelId(model) {
+  return MODEL_ALIASES[model] || model;
+}
+
+function modelMeta(model) {
+  const meta = VIDEO_MODEL_META[upstreamModelId(model)];
+  if (!meta) throw new Error("unsupported Canvas video model: " + model);
+  return meta;
+}
+
+function canonicalOption(value, options, name) {
+  const requested = requiredText(value, name, 32).toLowerCase();
+  const match = options.find(function (option) { return String(option).toLowerCase() === requested; });
+  if (match === undefined) throw new Error("unsupported " + name + ": " + value);
+  return match;
+}
+
+function validateReferenceLimits(input, meta) {
+  for (const kind of ["image", "video", "audio"]) {
+    const generic = input.references[kind] || [];
+    if (generic.length > meta.referenceLimits[kind]) throw new Error("too many " + kind + " references for this Canvas model");
+  }
+  for (const field of Object.keys(input.referenceFields || {})) {
+    const kind = MODEL_REFERENCE_FIELDS[field];
+    const values = input.referenceFields[field];
+    if (values.length > meta.referenceLimits[kind]) throw new Error("too many " + field + " references for this Canvas model");
+  }
+}
+
 function normalizeInput(req, model) {
   if (!object(req)) throw new Error("request must be an object");
+  const publicModelId = requiredText(model || req.model || req.modelId, "model", 128);
+  const modelId = upstreamModelId(publicModelId);
+  const modelConfig = modelMeta(publicModelId);
   const metadata = req.metadata === undefined ? {} : req.metadata;
   if (!object(metadata)) throw new Error("metadata must be an object");
   const suppliedParams = req.params === undefined ? metadata.params : req.params;
@@ -84,22 +147,23 @@ function normalizeInput(req, model) {
     else if (metadata[name] !== undefined) params[name] = metadata[name];
   }
   if (req.seconds !== undefined) params.duration = Number(req.seconds);
-  if (params.duration === undefined) params.duration = 4;
+  if (params.duration === undefined) params.duration = modelConfig.durations[0];
   params.duration = Number(params.duration);
-  if (!Number.isFinite(params.duration) || params.duration <= 0 || params.duration > 3600) throw new Error("duration must be between 1 and 3600 seconds");
-  if (params.resolution === undefined) params.resolution = "720p";
-  params.resolution = requiredText(params.resolution, "resolution", 32).toLowerCase();
-  if (!["480p", "720p", "1080p"].includes(params.resolution)) throw new Error("unsupported resolution; configured Seedance 2.5 prices cover 480p, 720p and 1080p");
+  if (!Number.isFinite(params.duration) || !modelConfig.durations.includes(params.duration))
+    throw new Error("unsupported duration for Canvas model " + modelId);
+  if (params.resolution === undefined) params.resolution = modelConfig.defaultResolution;
+  params.resolution = canonicalOption(params.resolution, modelConfig.resolutions, "resolution");
   if (params.aspectRatio === undefined) params.aspectRatio = "16:9";
-  params.aspectRatio = requiredText(params.aspectRatio, "aspectRatio", 32);
+  params.aspectRatio = canonicalOption(params.aspectRatio, ["1:1", "16:9", "9:16", "3:4", "4:3", "21:9"], "aspectRatio");
   const input = {
-    modelId: requiredText(model || req.model || req.modelId, "model", 128),
+    modelId: modelId,
     prompt: requiredText(req.prompt, "prompt", 20000),
     params: params,
     references: references(req.references === undefined ? metadata.references : req.references, false),
   };
   const fields = req.referenceFields === undefined ? metadata.referenceFields : req.referenceFields;
   if (fields !== undefined) input.referenceFields = references(fields, true);
+  validateReferenceLimits(input, modelConfig);
   // The upload lifecycle is separate; never silently drop a client's reference.
   if (req.image || req.images || req.input_reference || metadata.content)
     throw new Error("use references or referenceFields with pre-uploaded Canvas asset IDs");
@@ -113,8 +177,9 @@ function hasReference(input) {
 }
 
 function intent(req, model) {
-  const input = normalizeInput(req, model);
-  return { kind: "submit", model: input.modelId, action: hasReference(input) ? "image_to_video" : "text_to_video", requestBody: input };
+  const publicModelId = requiredText(model || req.model || req.modelId, "model", 128);
+  const input = normalizeInput(req, publicModelId);
+  return { kind: "submit", model: publicModelId, action: hasReference(input) ? "image_to_video" : "text_to_video", requestBody: input };
 }
 
 function baseUrl(ctx) {
@@ -259,7 +324,8 @@ export function buildContentRequest(ctx) {
   const output = readyVideos(taskData(ctx))[index];
   if (!output) throw new Error("artifact_not_found");
   return { url: baseUrl(ctx) + "/assets/" + encodeURIComponent(output.assetId) + "/content",
-    method: ctx.clientRequest.method, headers: { Authorization: headers(ctx).Authorization } };
+    method: ctx.clientRequest.method, headers: { Authorization: headers(ctx).Authorization },
+    crossOriginRedirect: "strip", clientRedirect: true };
 }
 
 function renderTask(task) {

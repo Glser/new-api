@@ -1,18 +1,29 @@
 # Canvas Seedance task plugin
 
 Uploaded plugin for the Canvas OpenAPI 1.0.0 specification supplied on
-2026-10-26. Supports public `seedance-2.5` mapped to upstream `sd2.5-qd`
-through a type-61 Task Plugin channel bound to
+2026-10-26. The plugin now declares the video models observed from the
+read-only `/models` catalog through a type-61 Task Plugin channel bound to
 `canvas`, with Base URL `https://canvas.yydsapi.uno/api/v1/prot`.
 
 The channel was initially installed disabled and unpriced, then configured
 with fixed per-output-second prices. The latest readback shows the user has
-enabled channel 79 and set group `Seedance-QT` to multiplier **0.7**. Plugin
-1.0.1 has been reactivated to restore 480p, preserving that channel state and
-group multiplier.
-No upstream model-list, quote, generation, query, download, or
-connectivity requests were made during these configuration operations. The supplied Canvas key
-is stored in the channel, not in this directory.
+enabled channel 79 and set group `Seedance-QT` to multiplier **0.7**. The
+repository plugin is now version 1.0.2 and keeps the existing channel/group
+workflow while adding the full observed video catalog.
+The model catalog was refreshed with a read-only `GET /models` probe on
+2026-12-13. No quote, generation, query, upload, download, or other task
+operation was called during the probe. The video IDs observed were:
+
+- `sd2.0-933-qt`, `sd2.5-qt`, `sd2.5-flash`, `sd2.0-fast-933-qt`
+- `sd2.0-933-op`, `sd2.5-op`, `sd2.5-flash-op`, `happywan-prime`
+- `sd2.0-933-qd`, `sd2.5-qd`, `minimax-h3`
+- `sd2.0-933-nsfw`, `sd2.0-fast-933-nsfw`, `sd2.0-mini-933-nsfw`, `sd2.5-nsfw`
+
+The plugin validates each model's observed duration, resolution and reference
+limits before requesting a quote. The upstream `minimax-h3` ID is exposed as
+`canvas-minimax-h3` because the host registry already reserves the unprefixed
+ID for the Hailuo plugin. The supplied Canvas key is not stored in this
+directory.
 
 ## Workflow
 
