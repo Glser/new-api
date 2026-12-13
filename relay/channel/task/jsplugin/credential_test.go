@@ -52,7 +52,7 @@ export function parseBatchResult(ctx) {
 export function listArtifacts() { return [{key: "video", type: "video"}]; }
 export function buildContentRequest(ctx) {
   if (ctx.clientRequest.method === "HEAD") return {url: "https://cdn.example/video.mp4", method: "GET", credentialless: true};
-  return {url: ctx.baseUrl + "/content/" + ctx.taskId + "?part=1", method: "GET", headers: seen(ctx)};
+  return {url: ctx.baseUrl + "/content/" + ctx.taskId + "?part=1", method: "GET", headers: seen(ctx), clientRedirect: true};
 }
 export function signRequest(ctx, req) {
   const who = ctx.credential ? ctx.credential.access : "key:" + ctx.apiKey;
@@ -368,6 +368,7 @@ func TestTaskContentRequestsUseTheCredential(t *testing.T) {
 	assert.Equal(t, "tok-1", descriptor.Headers["X-Seen-Credential"])
 	assert.Equal(t, "[]", descriptor.Headers["X-Key"])
 	assert.Equal(t, signature("tok-1", http.MethodGet, "https://vendor.example/content/task_1?account=acct-1&part=1", ""), descriptor.Headers["X-Signature"])
+	assert.True(t, descriptor.ClientRedirect)
 
 	descriptor, err = adaptor.BuildContentRequest(t.Context(), task, "video", channel.TaskArtifactClientRequest{Method: http.MethodHead})
 	require.NoError(t, err)

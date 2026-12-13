@@ -317,6 +317,21 @@ func writeTaskArtifactError(c *gin.Context, status int, code, message string) {
 }
 
 func TaskArtifactContent(c *gin.Context) {
+	handleTaskArtifactContent(c, false)
+}
+
+// TaskArtifactDirect keeps the normal artifact endpoint untouched and exposes
+// an explicit opt-in path that redirects the client to a validated upstream
+// CDN location when the provider supplies one.
+func TaskArtifactDirect(c *gin.Context) {
+	if c.Request.Method != http.MethodGet {
+		writeTaskArtifactError(c, http.StatusMethodNotAllowed, "direct_download_requires_get", "Direct artifact download requires GET")
+		return
+	}
+	handleTaskArtifactContent(c, true)
+}
+
+func handleTaskArtifactContent(c *gin.Context, direct bool) {
 	task, exists, err := getTaskForArtifactRequest(c, c.Param("key"))
 	if err != nil {
 		writeTaskArtifactError(c, http.StatusInternalServerError, "artifact_internal_error", "Failed to query task")
@@ -345,8 +360,14 @@ func TaskArtifactContent(c *gin.Context) {
 			Method:         c.Request.Method,
 			Credentialless: true,
 		}
-		if err := proxyTaskMedia(c, task, descriptor); err != nil {
-			writeTaskMediaProxyError(c, err)
+		var serveErr error
+		if direct {
+			serveErr = redirectTaskMedia(c, task, descriptor)
+		} else {
+			serveErr = proxyTaskMedia(c, task, descriptor)
+		}
+		if serveErr != nil {
+			writeTaskMediaProxyError(c, serveErr)
 		}
 		return
 	}
@@ -368,6 +389,10 @@ func TaskArtifactContent(c *gin.Context) {
 	}
 	artifactStore := service.GetTaskArtifactStore()
 	if ref, resolveErr := artifactStore.Resolve(task, artifactKey); resolveErr == nil && ref != nil {
+		if direct {
+			writeTaskArtifactError(c, http.StatusConflict, "direct_download_unavailable", "Direct artifact download is unavailable")
+			return
+		}
 		_ = artifactStore.Serve(c, task, ref)
 		return
 	}
@@ -394,8 +419,14 @@ func TaskArtifactContent(c *gin.Context) {
 		writeTaskArtifactError(c, http.StatusInternalServerError, "artifact_plugin_error", "Artifact content plugin failed")
 		return
 	}
-	if err := proxyTaskMedia(c, task, descriptor); err != nil {
-		writeTaskMediaProxyError(c, err)
+	var serveErr error
+	if direct {
+		serveErr = redirectTaskMedia(c, task, descriptor)
+	} else {
+		serveErr = proxyTaskMedia(c, task, descriptor)
+	}
+	if serveErr != nil {
+		writeTaskMediaProxyError(c, serveErr)
 	}
 }
 

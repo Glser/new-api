@@ -3,7 +3,7 @@ export const meta = {
   key: "tmlab",
   name: "TMLab Video & Image",
   icon: "text:TM",
-  version: "1.0.9",
+  version: "1.0.13",
   author: {name: "QuantumNous"},
   description: {
     en: "TMLab video generation with request-time reference asset import",
@@ -136,11 +136,43 @@ function requestEnumValue(req, metadata, params, field, allowed, fallback) {
 function requestResolution(req, metadata, params, meta) {
   if (!meta || !meta.resField || !Array.isArray(meta.resolutions) || !meta.resolutions.length) return null;
   const field = meta.resField;
-  const raw = text(req[field]) || text(params[field]) || text(metadata[field]) || "";
+  // Canvas-level form requests name the choice resolution_name; the plan
+  // document's metadata.params spelling is resolution. Read both.
+  const raw = text(req[field]) || text(params[field]) || text(metadata[field]) || text(req.resolution_name) || "";
   if (!raw) return meta.defaultResolution || meta.resolutions[meta.resolutions.length - 1];
   const folded = raw.toLowerCase();
   for (const value of meta.resolutions) if (value.toLowerCase() === folded) return value;
   throw new Error("unsupported " + field + ": " + raw);
+}
+
+// A canvas video request names the aspect ratio nowhere: the choice is encoded
+// as pixel dimensions in the form's size field (720x1280 = 9:16), or passed as
+// ratio/aspect_ratio by API callers. Translate it to the upstream's
+// aspect_ratio field, which every ratio-capable tmlab video model accepts, so
+// the upstream no longer falls back to its own default ratio.
+const RATIO_VALUES = ["21:9", "16:9", "9:16", "4:3", "3:4", "1:1", "2:3", "3:2", "9:21"];
+function requestAspectRatio(req, metadata, params) {
+  const direct = text(req.aspect_ratio) || text(req.ratio) || text(params.aspect_ratio) || text(params.ratio) || text(metadata.aspect_ratio) || "";
+  if (direct) {
+    const folded = direct.toLowerCase();
+    for (const value of RATIO_VALUES) if (value.toLowerCase() === folded) return value;
+    throw new Error("unsupported aspect_ratio: " + direct);
+  }
+  const size = text(req.size) || text(params.size) || text(metadata.size) || "";
+  const match = size.match(/^(\d+)x(\d+)$/i);
+  if (!match) return null;
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  if (!width || !height) return null;
+  const target = width / height;
+  let best = null;
+  let bestDelta = Infinity;
+  for (const value of RATIO_VALUES) {
+    const parts = value.split(":");
+    const delta = Math.abs(Number(parts[0]) / Number(parts[1]) - target);
+    if (delta < bestDelta) { best = value; bestDelta = delta; }
+  }
+  return bestDelta > 0.05 ? null : best;
 }
 
 function normalizedRequest(req, model) {
@@ -157,6 +189,8 @@ function normalizedRequest(req, model) {
   }
   const resolution = requestResolution(req, metadata, params, meta);
   if (resolution !== null) merged[meta.resField] = resolution;
+  const aspectRatio = requestAspectRatio(req, metadata, params);
+  if (aspectRatio !== null) merged.aspect_ratio = aspectRatio;
   let seconds = null;
   if (meta.duration) {
     const raw = req.seconds !== undefined ? req.seconds : req.duration !== undefined ? req.duration : req.duration_sec !== undefined ? req.duration_sec : merged.duration_sec;
@@ -206,6 +240,8 @@ function normalizedImageRequest(req, model) {
   }
   const resolution = requestEnumValue(req, metadata, merged, "resolution", meta.resolutions, meta.defaultResolution);
   if (resolution !== null) merged.resolution = resolution;
+  const aspectRatio = requestAspectRatio(req, metadata, params);
+  if (aspectRatio !== null) merged.aspect_ratio = aspectRatio;
   const quality = requestEnumValue(req, metadata, merged, "quality", meta.quality, meta.defaultQuality);
   if (quality !== null) merged.quality = quality;
   const effort = requestEnumValue(req, metadata, merged, "effort", meta.effort, meta.defaultEffort);
@@ -233,6 +269,14 @@ function inputName(kind) {
   if (kind === "video") return "input_videos";
   throw new Error("unsupported reference kind: " + kind);
 }
+
+// Request shaping keys model metadata by the declared machine identity: when
+// the client name is a channel-mapping alias the host passes it as ctx.model
+// and the declared name as ctx.upstreamModel, so decode hooks must resolve the
+// same meta table the usage and submit hooks read or the request and its
+// billing disagree. The decoded result still names the model as ctx.model:
+// the host checks it against the name the endpoint was pinned to.
+function ctxModel(ctx, req) { return text(ctx.upstreamModel) || text(ctx.model) || text(req && req.model); }
 
 function generationBody(ctx) {
   const req = object(ctx.requestBody) ? ctx.requestBody : {};
@@ -401,7 +445,7 @@ export function buildContentRequest(ctx) {
   const index = ctx.artifactKey === kind ? 0 : ctx.artifactKey.startsWith(kind + "_") && /^d+$/.test(suffix) && Number(suffix) > 0 ? Number(suffix) : -1;
   const fileId = files[index];
   if (!text(fileId)) throw new Error("artifact_not_found");
-  return {url: baseUrl(ctx) + "/v1/files/" + encodeURIComponent(fileId), method: ctx.clientRequest.method, headers: {Authorization: headers(ctx).Authorization}, crossOriginRedirect: "strip"};
+  return {url: baseUrl(ctx) + "/v1/files/" + encodeURIComponent(fileId), method: ctx.clientRequest.method, headers: {Authorization: headers(ctx).Authorization}, crossOriginRedirect: "strip", clientRedirect: true};
 }
 
 function taskView(task) {
@@ -421,15 +465,15 @@ export const native = {
   createImage: function (ctx) {
     if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
     const req = object(ctx.body.value) ? ctx.body.value : {};
-    const model = ctx.model || text(req.model);
+    const model = ctxModel(ctx, req);
     const metadata = object(req.metadata) ? req.metadata : {};
     const references = Array.isArray(metadata.references) ? metadata.references : [];
-    return {kind: "submit", model: model, action: references.length ? "image_to_image" : "text_to_image", requestBody: normalizedImageRequest(req, model)};
+    return {kind: "submit", model: text(ctx.model) || text(req.model), action: references.length ? "image_to_image" : "text_to_image", requestBody: normalizedImageRequest(req, model)};
   },
   createVideo: function (ctx) {
     if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
     const req = object(ctx.body.value) ? ctx.body.value : {};
-    return {kind: "submit", model: ctx.model || text(req.model), action: "text_to_video", requestBody: normalizedRequest(req, ctx.model || text(req.model))};
+    return {kind: "submit", model: text(ctx.model) || text(req.model), action: "text_to_video", requestBody: normalizedRequest(req, ctxModel(ctx, req))};
   },
   taskCreated: function (_ctx, task) { return taskView(task); },
   queryTasks: function (ctx) {
@@ -465,9 +509,10 @@ export const protocols = {
     decodeRequest: function (ctx) {
       if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
       const req = object(ctx.body.value) ? ctx.body.value : {};
-      const isImage = !!IMAGE_MODEL_META[ctx.model];
+      const model = ctxModel(ctx, req);
+      const isImage = !!IMAGE_MODEL_META[model];
       const hasImages = (Array.isArray(req.input_images) && req.input_images.length > 0) || text(req.input_image) !== "";
-      return {kind: "submit", model: ctx.model, action: isImage ? (hasImages ? "image_to_image" : "text_to_image") : "text_to_video", requestBody: isImage ? normalizedImageRequest(req, ctx.model) : normalizedRequest(req, ctx.model)};
+      return {kind: "submit", model: ctx.model, action: isImage ? (hasImages ? "image_to_image" : "text_to_image") : "text_to_video", requestBody: isImage ? normalizedImageRequest(req, model) : normalizedRequest(req, model)};
     },
     renderEvents: function (_ctx, task, previousState) {
       const status = String(task.status || "UNKNOWN").toUpperCase();
@@ -504,7 +549,8 @@ protocols.openai_video = {
     }
     metadata.references = references;
     req.metadata = metadata;
-    return {kind: "submit", model: ctx.model, action: references.length ? "image_to_video" : "text_to_video", requestBody: normalizedRequest(req, ctx.model)};
+    const model = ctxModel(ctx, req);
+    return {kind: "submit", model: ctx.model, action: references.length ? "image_to_video" : "text_to_video", requestBody: normalizedRequest(req, model)};
   },
   render: function (_ctx, task) { return taskView(task); },
 };

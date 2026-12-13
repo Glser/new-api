@@ -44,6 +44,7 @@ type requestDescriptor struct {
 	Body                any               `json:"body"`
 	Credentialless      bool              `json:"credentialless"`
 	CrossOriginRedirect string            `json:"crossOriginRedirect"`
+	ClientRedirect      bool              `json:"clientRedirect"`
 	Action              string            `json:"action"`
 	Model               string            `json:"model"`
 	RewriteModel        string            `json:"rewriteModel"`
@@ -70,6 +71,7 @@ type orderedRequestDescriptor struct {
 	Body                json.RawMessage   `json:"body"`
 	Credentialless      bool              `json:"credentialless"`
 	CrossOriginRedirect string            `json:"crossOriginRedirect"`
+	ClientRedirect      bool              `json:"clientRedirect"`
 	Action              string            `json:"action"`
 	Model               string            `json:"model"`
 	RewriteModel        string            `json:"rewriteModel"`
@@ -1423,6 +1425,7 @@ func (a *TaskAdaptor) BuildContentRequest(ctx context.Context, task *model.Task,
 		Headers:             headers,
 		Body:                body,
 		Credentialless:      descriptor.Credentialless,
+		ClientRedirect:      descriptor.ClientRedirect,
 		ContentPath:         descriptor.ContentPath,
 		MimeType:            descriptor.MimeType,
 		CrossOriginRedirect: descriptor.CrossOriginRedirect,
@@ -1719,7 +1722,7 @@ func (a *TaskAdaptor) requestDescriptor(ctx context.Context, hook string, args .
 	}
 	descriptor := requestDescriptor{
 		ResponseType: ordered.ResponseType, URL: ordered.URL, Method: ordered.Method, Headers: ordered.Headers,
-		Credentialless: ordered.Credentialless, CrossOriginRedirect: ordered.CrossOriginRedirect, Action: ordered.Action, Model: ordered.Model,
+		Credentialless: ordered.Credentialless, CrossOriginRedirect: ordered.CrossOriginRedirect, ClientRedirect: ordered.ClientRedirect, Action: ordered.Action, Model: ordered.Model,
 		RewriteModel: ordered.RewriteModel, BodyType: ordered.BodyType, Parts: ordered.Parts,
 		ContentPath: ordered.ContentPath, MimeType: ordered.MimeType,
 	}

@@ -63,9 +63,24 @@ func videoProxyError(c *gin.Context, status int, errType, message string) {
 }
 
 func VideoProxy(c *gin.Context) {
+	serveVideoMedia(c, false)
+}
+
+// VideoDirect resolves the same task media as VideoProxy, but returns a
+// validated upstream redirect when the provider exposes the artifact through a
+// public CDN. The existing content endpoint remains the streaming fallback.
+func VideoDirect(c *gin.Context) {
+	serveVideoMedia(c, true)
+}
+
+func serveVideoMedia(c *gin.Context, direct bool) {
 	taskID := c.Param("task_id")
 	if taskID == "" {
 		videoProxyError(c, http.StatusBadRequest, "invalid_request_error", "task_id is required")
+		return
+	}
+	if direct && c.Request.Method != http.MethodGet {
+		videoProxyError(c, http.StatusMethodNotAllowed, "invalid_request_error", "Direct artifact download requires GET")
 		return
 	}
 
@@ -85,33 +100,7 @@ func VideoProxy(c *gin.Context) {
 		return
 	}
 
-	var descriptor *relaychannel.TaskContentRequest
-	if taskHasPluginExecution(task) {
-		artifacts, projectionErr := projectTaskArtifacts(task)
-		if projectionErr == nil {
-			for _, artifact := range artifacts {
-				if artifact.Type != "video" {
-					continue
-				}
-				adaptor, adaptorErr := initTaskArtifactAdaptor(task)
-				if adaptorErr == nil {
-					if provider, ok := adaptor.(relaychannel.TaskContentRequestProvider); ok {
-						descriptor, adaptorErr = provider.BuildContentRequest(c.Request.Context(), task, artifact.Key, relaychannel.TaskArtifactClientRequest{
-							Method:  c.Request.Method,
-							Headers: taskArtifactClientHeaders(c.Request.Header),
-						})
-					}
-				}
-				if adaptorErr != nil {
-					logger.LogWarn(c.Request.Context(), common.LogText("Failed to resolve plugin video content for task %s: %v", taskID, adaptorErr))
-					descriptor = nil
-				}
-				break
-			}
-		} else {
-			logger.LogWarn(c.Request.Context(), common.LogText("Failed to project plugin video for task %s", taskID))
-		}
-	}
+	descriptor := resolveVideoContentRequest(c, task, taskID)
 	if descriptor == nil {
 		resultURL := task.GetResultURL()
 		if isTaskMediaFallbackLoop(resultURL, task.TaskID) {
@@ -127,12 +116,62 @@ func VideoProxy(c *gin.Context) {
 			Credentialless: true,
 		}
 	}
-	if err := proxyTaskMedia(c, task, descriptor); err != nil {
-		writeTaskMediaProxyError(c, err)
+
+	var serveErr error
+	if direct {
+		serveErr = redirectTaskMedia(c, task, descriptor)
+	} else {
+		serveErr = proxyTaskMedia(c, task, descriptor)
+	}
+	if serveErr != nil {
+		writeTaskMediaProxyError(c, serveErr)
 	}
 }
 
+func resolveVideoContentRequest(c *gin.Context, task *model.Task, taskID string) *relaychannel.TaskContentRequest {
+	if !taskHasPluginExecution(task) {
+		return nil
+	}
+	artifacts, projectionErr := projectTaskArtifacts(task)
+	if projectionErr != nil {
+		logger.LogWarn(c.Request.Context(), common.LogText("Failed to project plugin video for task %s", taskID))
+		return nil
+	}
+	for _, artifact := range artifacts {
+		if artifact.Type != "video" {
+			continue
+		}
+		adaptor, adaptorErr := initTaskArtifactAdaptor(task)
+		if adaptorErr != nil {
+			logger.LogWarn(c.Request.Context(), common.LogText("Failed to resolve plugin video content for task %s: %v", taskID, adaptorErr))
+			return nil
+		}
+		provider, ok := adaptor.(relaychannel.TaskContentRequestProvider)
+		if !ok {
+			return nil
+		}
+		descriptor, buildErr := provider.BuildContentRequest(c.Request.Context(), task, artifact.Key, relaychannel.TaskArtifactClientRequest{
+			Method:  c.Request.Method,
+			Headers: taskArtifactClientHeaders(c.Request.Header),
+		})
+		if buildErr != nil {
+			logger.LogWarn(c.Request.Context(), common.LogText("Failed to resolve plugin video content for task %s: %v", taskID, buildErr))
+			return nil
+		}
+		return descriptor
+	}
+	return nil
+}
+
 func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.TaskContentRequest) error {
+	return serveTaskMedia(c, task, descriptor, false)
+}
+
+func redirectTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.TaskContentRequest) error {
+	return serveTaskMedia(c, task, descriptor, true)
+}
+
+func serveTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.TaskContentRequest, direct bool) error {
 	if descriptor == nil {
 		return &taskMediaProxyError{
 			status: http.StatusInternalServerError, code: "artifact_plugin_error",
@@ -147,6 +186,12 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 		}
 	}
 	if strings.HasPrefix(rawURL, "data:") {
+		if direct {
+			return &taskMediaProxyError{
+				status: http.StatusConflict, code: "direct_download_unavailable",
+				message: "Direct artifact download is unavailable",
+			}
+		}
 		if len(rawURL) > taskMediaDataURLMaxEncodedBytes {
 			return &taskMediaProxyError{
 				status: http.StatusBadGateway, code: "artifact_request_rejected",
@@ -209,6 +254,19 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 			message: "Credentialless artifact request was rejected", err: errTaskMediaRequestRejected,
 		}
 	}
+	directAllowed := descriptor.Credentialless || descriptor.ClientRedirect || strings.EqualFold(descriptor.CrossOriginRedirect, "strip")
+	if direct && !directAllowed {
+		return &taskMediaProxyError{
+			status: http.StatusConflict, code: "direct_download_unavailable",
+			message: "Direct artifact download is unavailable",
+		}
+	}
+	if direct && (method != http.MethodGet || len(descriptor.ContentPath) > 0) {
+		return &taskMediaProxyError{
+			status: http.StatusConflict, code: "direct_download_unavailable",
+			message: "Direct artifact download is unavailable",
+		}
+	}
 
 	channel, err := model.CacheGetChannel(task.ChannelId)
 	if err != nil {
@@ -224,6 +282,10 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 			status: http.StatusBadGateway, code: "artifact_request_rejected",
 			message: "Artifact request was rejected", err: err,
 		}
+	}
+	if direct && descriptor.Credentialless && method == http.MethodGet &&
+		descriptor.Body == nil && len(descriptor.Headers) == 0 && len(descriptor.ContentPath) == 0 {
+		return writeTaskMediaLocation(c, task, "", proxy, rawURL)
 	}
 
 	client := service.GetSSRFProtectedHTTPClient()
@@ -262,7 +324,7 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 		req.Header.Set(name, value)
 	}
 
-	client = taskMediaRedirectClient(client, proxy, c, clientHeaders, descriptor.Credentialless, strings.EqualFold(descriptor.CrossOriginRedirect, "strip"))
+	client = taskMediaRedirectClient(client, proxy, c, clientHeaders, descriptor.Credentialless, direct && directAllowed, strings.EqualFold(descriptor.CrossOriginRedirect, "strip"))
 	clientWithoutBodyTimeout := *client
 	clientWithoutBodyTimeout.Timeout = 0
 	resp, err := doTaskMediaRequest(&clientWithoutBodyTimeout, req, taskMediaResponseHeaderTimeout)
@@ -286,6 +348,16 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 		}
 	}
 	defer resp.Body.Close()
+
+	if direct {
+		if resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
+			return writeTaskMediaRedirect(c, task, descriptor.URL, proxy, resp)
+		}
+		return &taskMediaProxyError{
+			status: http.StatusConflict, code: "direct_download_unavailable",
+			message: "Direct artifact download is unavailable",
+		}
+	}
 
 	if len(descriptor.ContentPath) > 0 && resp.StatusCode == http.StatusOK {
 		return writeTaskMediaContentPath(c, resp.Body, descriptor)
@@ -491,7 +563,58 @@ func applyTaskMediaRequestHeaders(destination http.Header, headers map[string]st
 	return nil
 }
 
-func taskMediaRedirectClient(base *http.Client, proxy string, c *gin.Context, clientHeaders map[string]string, credentialless, stripCrossOrigin bool) *http.Client {
+func writeTaskMediaRedirect(c *gin.Context, task *model.Task, sourceURL, proxy string, response *http.Response) error {
+	return writeTaskMediaLocation(c, task, sourceURL, proxy, response.Header.Get("Location"))
+}
+
+func writeTaskMediaLocation(c *gin.Context, task *model.Task, sourceURL, proxy, location string) error {
+	location = strings.TrimSpace(location)
+	if location == "" {
+		return &taskMediaProxyError{
+			status: http.StatusConflict, code: "direct_download_unavailable",
+			message: "Direct artifact download is unavailable",
+		}
+	}
+	parsedLocation, err := url.Parse(location)
+	if err != nil || parsedLocation == nil ||
+		(parsedLocation.Scheme != "http" && parsedLocation.Scheme != "https") ||
+		parsedLocation.Host == "" || parsedLocation.User != nil || parsedLocation.Fragment != "" {
+		return &taskMediaProxyError{
+			status: http.StatusBadGateway, code: "artifact_request_rejected",
+			message: "Artifact redirect was rejected", err: errTaskMediaRequestRejected,
+		}
+	}
+	if strings.TrimSpace(sourceURL) != "" {
+		parsedSource, err := url.Parse(strings.TrimSpace(sourceURL))
+		if err != nil || parsedSource == nil || sameTaskMediaOrigin(parsedSource, parsedLocation) {
+			return &taskMediaProxyError{
+				status: http.StatusConflict, code: "direct_download_unavailable",
+				message: "Direct artifact download is unavailable",
+			}
+		}
+	}
+	if task != nil && (isTaskMediaFallbackLoop(parsedLocation.String(), task.TaskID) || isSelfTaskMediaURL(c, parsedLocation)) {
+		return &taskMediaProxyError{
+			status: http.StatusBadGateway, code: "artifact_request_rejected",
+			message: "Artifact proxy loop was rejected", err: errTaskMediaRequestRejected,
+		}
+	}
+	if err := validateTaskMediaURL(parsedLocation.String(), proxy); err != nil {
+		return &taskMediaProxyError{
+			status: http.StatusBadGateway, code: "artifact_request_rejected",
+			message: "Artifact redirect was rejected", err: err,
+		}
+	}
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("Referrer-Policy", "no-referrer")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Location", parsedLocation.String())
+	c.Status(http.StatusFound)
+	c.Writer.WriteHeaderNow()
+	return nil
+}
+
+func taskMediaRedirectClient(base *http.Client, proxy string, c *gin.Context, clientHeaders map[string]string, credentialless, clientRedirect, stripCrossOrigin bool) *http.Client {
 	cloned := *base
 	cloned.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
@@ -508,6 +631,9 @@ func taskMediaRedirectClient(base *http.Client, proxy string, c *gin.Context, cl
 			return fmt.Errorf("%w: proxy loop", errTaskMediaRequestRejected)
 		}
 		if len(via) > 0 && !sameTaskMediaOrigin(via[len(via)-1].URL, req.URL) {
+			if clientRedirect {
+				return http.ErrUseLastResponse
+			}
 			if !credentialless && !stripCrossOrigin {
 				return fmt.Errorf("%w: credentialed cross-origin redirect", errTaskMediaRequestRejected)
 			}
@@ -597,12 +723,12 @@ func isSelfTaskMediaURL(c *gin.Context, target *url.URL) bool {
 }
 
 func isTaskMediaProxyPath(path string) bool {
-	if strings.HasPrefix(path, "/v1/videos/") && strings.HasSuffix(path, "/content") {
+	if strings.HasPrefix(path, "/v1/videos/") && (strings.HasSuffix(path, "/content") || strings.HasSuffix(path, "/direct")) {
 		return true
 	}
 	return strings.HasPrefix(path, "/v1/tasks/") &&
 		strings.Contains(path, "/artifacts/") &&
-		strings.HasSuffix(path, "/content")
+		(strings.HasSuffix(path, "/content") || strings.HasSuffix(path, "/direct"))
 }
 
 func isTaskMediaFallbackLoop(rawURL, taskID string) bool {
@@ -614,11 +740,12 @@ func isTaskMediaFallbackLoop(rawURL, taskID string) bool {
 	if err != nil {
 		path = parsedURL.Path
 	}
-	if path == "/v1/videos/"+taskID+"/content" {
+	if path == "/v1/videos/"+taskID+"/content" || path == "/v1/videos/"+taskID+"/direct" {
 		return true
 	}
 	artifactPrefix := "/v1/tasks/" + taskID + "/artifacts/"
-	return strings.HasPrefix(path, artifactPrefix) && strings.HasSuffix(path, "/content")
+	return strings.HasPrefix(path, artifactPrefix) &&
+		(strings.HasSuffix(path, "/content") || strings.HasSuffix(path, "/direct"))
 }
 
 func copyTaskMediaResponseHeaders(destination, source http.Header) {

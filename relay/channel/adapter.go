@@ -119,6 +119,9 @@ type TaskContentRequest struct {
 	Body                []byte
 	Credentialless      bool
 	CrossOriginRedirect string
+	// ClientRedirect permits a direct artifact endpoint to return a validated
+	// cross-origin redirect instead of streaming the artifact through the host.
+	ClientRedirect bool
 	// ContentPath, when set, locates the artifact's bytes as a base64 string
 	// in the JSON reply instead of the reply being the artifact; MimeType is
 	// then its media type.
