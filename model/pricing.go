@@ -131,18 +131,50 @@ func GetModelSupportEndpointTypes(model string) []constant.EndpointType {
 }
 
 func getPricingEndpointTypesForAbility(ability AbilityWithChannel, advancedCustomConfigs map[int]*dto.AdvancedCustomConfig) []constant.EndpointType {
+	var endpoints []constant.EndpointType
 	if !pricingUsesRelayRoutes(ability.ChannelType) {
-		return common.GetEndpointTypesByChannelType(ability.ChannelType, ability.Model)
+		endpoints = common.GetEndpointTypesByChannelType(ability.ChannelType, ability.Model)
+		return addDirectVideoEndpoint(ability, endpoints)
 	}
 	if config := advancedCustomConfigs[ability.ChannelId]; config != nil {
-		endpoints := config.SupportedEndpointTypesForModel(ability.Model)
+		endpoints = config.SupportedEndpointTypesForModel(ability.Model)
 		// A task plugin channel also serves the task models of its plugin,
 		// which its relay routes may leave out.
 		if len(endpoints) > 0 || ability.ChannelType == constant.ChannelTypeAdvancedCustom {
-			return endpoints
+			return addDirectVideoEndpoint(ability, endpoints)
 		}
 	}
-	return common.GetEndpointTypesByChannelType(ability.ChannelType, ability.Model)
+	return addDirectVideoEndpoint(ability, common.GetEndpointTypesByChannelType(ability.ChannelType, ability.Model))
+}
+
+// addDirectVideoEndpoint exposes the explicit CDN redirect endpoint only for
+// task-plugin video models whose plugin declares that capability. The normal
+// video creation/retrieval endpoints remain unchanged.
+func addDirectVideoEndpoint(ability AbilityWithChannel, endpoints []constant.EndpointType) []constant.EndpointType {
+	if ability.ChannelType != constant.ChannelTypeTaskPlugin || !taskPluginSupportsDirectVideo(ability) {
+		return endpoints
+	}
+	if slices.Contains(endpoints, constant.EndpointTypeVideoGetDirect) {
+		return endpoints
+	}
+	return append(endpoints, constant.EndpointTypeVideoGetDirect)
+}
+
+func taskPluginSupportsDirectVideo(ability AbilityWithChannel) bool {
+	channel, err := CacheGetChannel(ability.ChannelId)
+	if err != nil || channel == nil || channel.Type != constant.ChannelTypeTaskPlugin {
+		return false
+	}
+	plugin, ok := jsplugin.DefaultRegistry.Get(channel.GetSetting().TaskPluginKey)
+	if !ok || !plugin.Meta.DirectArtifactDownload || !slices.Contains(plugin.Meta.Models, ability.Model) {
+		return false
+	}
+	return slices.ContainsFunc(plugin.Meta.Protocols, func(claim jsplugin.ProtocolClaim) bool {
+		if claim.Name != "openai_video" {
+			return false
+		}
+		return len(claim.Models) == 0 || slices.Contains(claim.Models, ability.Model)
+	})
 }
 
 // pricingUsesRelayRoutes reports a channel type whose endpoints come from its

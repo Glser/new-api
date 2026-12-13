@@ -15,6 +15,7 @@ export const meta = {
   models: ["sd2.0-933-qt","sd2.5-qt","sd2.5-flash","sd2.0-fast-933-qt","sd2.0-933-op","sd2.5-op","sd2.5-flash-op","happywan-prime","sd2.0-933-qd","sd2.5-qd","canvas-minimax-h3","sd2.0-933-nsfw","sd2.0-fast-933-nsfw","sd2.0-mini-933-nsfw","sd2.5-nsfw","seedance-2.0-op","seedance-2.5-op","seedance-2.5-flash-op","seedance-2.0-nsfw","seedance-2.0-fast-nsfw","seedance-2.0-mini-nsfw","seedance-2.5-nsfw"],
   fetchMode: "per_task",
   auth: "api_key",
+  directArtifactDownload: true,
   routes: [
     { method: "POST", path: "/canvas/api/v1/prot/generate", type: "submit", decode: "createVideo", render: "taskStatus" },
     { method: "GET", path: "/canvas/api/v1/prot/query/:task_id", type: "query", render: "taskStatus" },

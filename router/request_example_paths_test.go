@@ -55,6 +55,7 @@ func TestRequestExamplePathsCoverRegisteredRelayRoutes(t *testing.T) {
 		assert.Contains(t, paths[example.Path], example.Method, protocol)
 	}
 	assert.Equal(t, []string{"GET", "HEAD"}, paths["/v1/videos/{task_id}/content"])
+	assert.Equal(t, []string{"GET"}, paths["/v1/videos/{task_id}/direct"])
 	assert.Equal(t, []string{"POST", "GET"}, paths["/v1/tasks/{key}"])
 	for _, path := range []string{"/v1/images/variations", "/v1/files", "/v1/fine-tunes", "/v1/realtime", "/pg/chat/completions", "/catalog", "/v1beta/models/*path"} {
 		assert.NotContains(t, paths, path)

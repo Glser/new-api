@@ -118,6 +118,10 @@ type Meta struct {
 	// ChannelConfig is the schema of the plugin config of a type-61 channel
 	// bound to the plugin, stored in its settings as plugin_config.
 	ChannelConfig *ConfigSchema `json:"channelConfig,omitempty"`
+	// DirectArtifactDownload opts this task plugin's models into the explicit
+	// video-get-direct model-plaza endpoint when its content hook can return a
+	// validated CDN redirect.
+	DirectArtifactDownload bool `json:"directArtifactDownload,omitempty"`
 	// KeyHint is the hint and example of the channel key field.
 	KeyHint LocalizedText `json:"keyHint,omitempty"`
 	// Optional lets a request skip an instance of the plugin that fails at a
@@ -1387,7 +1391,7 @@ func decodeMeta(value any) (Meta, error) {
 	}
 	for field := range object {
 		switch field {
-		case "requiredCapabilities", "submitResponseTypes", "sortPriority", "website", "apiVersion", "key", "name", "icon", "description", "version", "author", "baseUrl", "channelTypes", "channelType", "compatibleChannelTypes", "models", "fetchMode", "allowedHosts", "upstreams", "routes", "protocols", "usageSchema", "usageExamples", "usageProfiles", "auth", "endpoints", "submitPaths", "actions", "relay", "configSchema", "optional", "scope", "samples", "channelConfig", "keyHint":
+		case "requiredCapabilities", "submitResponseTypes", "sortPriority", "website", "apiVersion", "key", "name", "icon", "description", "version", "author", "baseUrl", "channelTypes", "channelType", "compatibleChannelTypes", "models", "fetchMode", "allowedHosts", "upstreams", "routes", "protocols", "usageSchema", "usageExamples", "usageProfiles", "auth", "endpoints", "submitPaths", "actions", "relay", "configSchema", "optional", "scope", "samples", "channelConfig", "keyHint", "directArtifactDownload":
 		default:
 			return Meta{}, &UnknownMetaFieldError{Field: field}
 		}
@@ -1538,6 +1542,11 @@ func decodeMeta(value any) (Meta, error) {
 	if value, exists := object["optional"]; exists {
 		if meta.Optional, ok = value.(bool); !ok {
 			return Meta{}, fmt.Errorf("plugin meta optional must be a boolean")
+		}
+	}
+	if value, exists := object["directArtifactDownload"]; exists {
+		if meta.DirectArtifactDownload, ok = value.(bool); !ok {
+			return Meta{}, fmt.Errorf("plugin meta directArtifactDownload must be a boolean")
 		}
 	}
 	if value, exists := object["scope"]; exists {

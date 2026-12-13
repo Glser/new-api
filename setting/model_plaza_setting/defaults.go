@@ -117,6 +117,10 @@ func GetDefaultRequestExamples() map[string]RequestExample {
 				"size":    "720x1280",
 			},
 		},
+		string(constant.EndpointTypeVideoGetDirect): {
+			Auth: AuthBearer,
+			Body: map[string]any{},
+		},
 	}
 	for protocol, example := range examples {
 		if endpoint, ok := common.GetDefaultEndpointInfo(constant.EndpointType(protocol)); ok {

@@ -20,6 +20,11 @@ func TestDefaultRequestExamplesCoverAllProtocols(t *testing.T) {
 		require.Equal(t, "POST", example.Method, endpointType)
 		require.NotEmpty(t, example.Body, endpointType)
 	}
+	direct := defaults["video-get-direct"]
+	require.Equal(t, AuthBearer, direct.Auth)
+	require.Equal(t, "/v1/videos/{task_id}/direct", direct.Path)
+	require.Equal(t, "GET", direct.Method)
+	require.Empty(t, direct.Body)
 	require.Contains(t, defaults["jina-rerank"].Body, "documents")
 	require.Equal(t, AuthQuery, defaults["gemini"].Auth)
 

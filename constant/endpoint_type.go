@@ -19,6 +19,7 @@ const (
 	EndpointTypeImageGeneration       = types.EndpointTypeImageGeneration
 	EndpointTypeEmbeddings            = types.EndpointTypeEmbeddings
 	EndpointTypeOpenAIVideo           = types.EndpointTypeOpenAIVideo
+	EndpointTypeVideoGetDirect        = types.EndpointTypeVideoGetDirect
 )
 
 // Model names the distributor assigns to /v1/tools/search and /v1/tools/fetch,

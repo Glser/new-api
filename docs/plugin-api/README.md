@@ -72,9 +72,11 @@ every redirect. An authenticated same-origin endpoint that redirects to a signed
 public CDN may set `crossOriginRedirect: "strip"` (default `"reject"`). The host
 validates every redirect, removes the provider authorization and body before the
 cross-origin hop, and restores only the safe client Range/conditional-header
-subset. An artifact content hook may additionally set `clientRedirect: true` to
-opt in the explicit artifact direct-download endpoint; the normal `content`
-endpoint continues to stream the artifact through the host.
+subset. A task plugin may set `meta.directArtifactDownload: true` and an
+artifact content hook may additionally set `clientRedirect: true` to opt its
+video models into the explicit `video-get-direct` model-plaza endpoint and
+artifact direct-download endpoint; the normal `content` endpoint continues to
+stream the artifact through the host.
 
 Registry publication is generation-atomic. A request pins one plugin generation
 for its full lifetime, while background polling may use a later active plugin
