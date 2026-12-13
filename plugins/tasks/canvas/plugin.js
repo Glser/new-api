@@ -12,7 +12,7 @@ export const meta = {
     zh: "Canvas 视频生成，支持先报价、幂等提交和结果下载",
   },
   baseUrl: "https://canvas.yydsapi.uno/api/v1/prot",
-  models: ["sd2.0-933-qt","sd2.5-qt","sd2.5-flash","sd2.0-fast-933-qt","sd2.0-933-op","sd2.5-op","sd2.5-flash-op","happywan-prime","sd2.0-933-qd","sd2.5-qd","canvas-minimax-h3","sd2.0-933-nsfw","sd2.0-fast-933-nsfw","sd2.0-mini-933-nsfw","sd2.5-nsfw"],
+  models: ["sd2.0-933-qt","sd2.5-qt","sd2.5-flash","sd2.0-fast-933-qt","sd2.0-933-op","sd2.5-op","sd2.5-flash-op","happywan-prime","sd2.0-933-qd","sd2.5-qd","canvas-minimax-h3","sd2.0-933-nsfw","sd2.0-fast-933-nsfw","sd2.0-mini-933-nsfw","sd2.5-nsfw","seedance-2.0-op","seedance-2.5-op","seedance-2.5-flash-op","seedance-2.0-nsfw","seedance-2.0-fast-nsfw","seedance-2.0-mini-nsfw","seedance-2.5-nsfw"],
   fetchMode: "per_task",
   auth: "api_key",
   routes: [
@@ -43,7 +43,16 @@ const MODEL_REFERENCE_FIELDS = { imageUrls: "image", videoUrls: "video", audioUr
 // The host registry already owns the public model ID `MiniMax-H3` through the
 // Hailuo plugin. Keep Canvas's observed upstream ID behind a Canvas-specific
 // public alias so both plugins can be registered at the same time.
-const MODEL_ALIASES = { "canvas-minimax-h3": "minimax-h3" };
+const MODEL_ALIASES = {
+  "canvas-minimax-h3": "minimax-h3",
+  "seedance-2.0-op": "sd2.0-933-op",
+  "seedance-2.5-op": "sd2.5-op",
+  "seedance-2.5-flash-op": "sd2.5-flash-op",
+  "seedance-2.0-nsfw": "sd2.0-933-nsfw",
+  "seedance-2.0-fast-nsfw": "sd2.0-fast-933-nsfw",
+  "seedance-2.0-mini-nsfw": "sd2.0-mini-933-nsfw",
+  "seedance-2.5-nsfw": "sd2.5-nsfw",
+};
 const VIDEO_MODEL_META = {
   "sd2.0-933-qt": { durations: integerRange(4, 15), resolutions: ["480p", "720p", "1080p"], defaultResolution: "720p", referenceLimits: { image: 9, video: 3, audio: 3 } },
   "sd2.5-qt": { durations: integerRange(4, 30), resolutions: ["480p", "720p", "1080p"], defaultResolution: "720p", referenceLimits: { image: 30, video: 10, audio: 10 } },
