@@ -329,6 +329,10 @@ func TestPerformanceAggregationAndFlush(t *testing.T) {
 					{Group: speed, Success: true, OutputTokens: 50, GenerationMs: 0, HasTtft: false},
 					// A reported first-token time below zero is not a measurement.
 					{Group: speed, Success: true, OutputTokens: 20, GenerationMs: 400, HasTtft: true, TtftMs: -1},
+					// An answer that came in less than half a second is too fast
+					// to divide by: its speed is not measured, but its tokens are
+					// the model's and its first-token time is a real one.
+					{Group: speed, Success: true, OutputTokens: 90, GenerationMs: 46, HasTtft: true, TtftMs: 4408},
 					// Only a first-token time, and only speed: each is kept on its own.
 					{Group: speed, Success: true, HasTtft: true, TtftMs: 500},
 					{Group: speed, Success: true, OutputTokens: 80, GenerationMs: 2000},
@@ -350,16 +354,18 @@ func TestPerformanceAggregationAndFlush(t *testing.T) {
 					sum.TtftSumMs += row.TtftSumMs
 					sum.TtftCount += row.TtftCount
 				}
-				assert.Equal(t, int64(7), sum.RequestCount)
-				// 300 + 100 + 20 + 80 tokens, and 3 + 1 + 0.4 + 2 seconds.
-				assert.Equal(t, int64(500), sum.OutputTokens)
-				assert.Equal(t, int64(6400), sum.GenerationMs)
-				assert.InDelta(t, 78.125, float64(sum.OutputTokens)/(float64(sum.GenerationMs)/1000), 1e-9,
+				assert.Equal(t, int64(8), sum.RequestCount)
+				// 300 + 100 + 80 tokens over 3 + 1 + 2 seconds: the 400 ms and the
+				// 46 ms requests are under the floor and left out of the speed.
+				assert.Equal(t, int64(480), sum.OutputTokens)
+				assert.Equal(t, int64(6000), sum.GenerationMs)
+				assert.InDelta(t, 80.0, float64(sum.OutputTokens)/(float64(sum.GenerationMs)/1000), 1e-9,
 					"tokens per second over the hour, not a mean of per-request speeds")
-				// 900 + 300 + 200 + 500 ms over four requests.
-				assert.Equal(t, int64(1900), sum.TtftSumMs)
-				assert.Equal(t, int64(4), sum.TtftCount)
-				assert.InDelta(t, 475.0, float64(sum.TtftSumMs)/float64(sum.TtftCount), 1e-9)
+				// 900 + 300 + 200 + 500 + 4408 ms over five requests: the short
+				// requests still report when their first token came.
+				assert.Equal(t, int64(6308), sum.TtftSumMs)
+				assert.Equal(t, int64(5), sum.TtftCount)
+				assert.InDelta(t, 1261.6, float64(sum.TtftSumMs)/float64(sum.TtftCount), 1e-9)
 			})
 			t.Run("recent models are summarized over their status sample hours", func(t *testing.T) {
 				for i := range 26 {

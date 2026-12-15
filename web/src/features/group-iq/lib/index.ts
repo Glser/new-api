@@ -523,14 +523,26 @@ export function spanFigure(
  * way. When a figure has not been measured in it yet, the newest slice that
  * did measure it stands in, as the strip's blocks carry their colour back; a
  * channel that has measured nothing has no latest figures.
+ *
+ * The cache hit rate is the one figure read over the whole strip instead.
+ * It moves a great deal from one five-minute slice to the next, because a
+ * slice holds few requests and whether they hit a cache is all or nothing per
+ * request; over every slice the strip keeps it settles. The strip's blocks
+ * and their popovers still show each slice on its own.
  */
 export function latestFigures(
-  slices: readonly GroupChannelSlice[]
+  slices: readonly GroupChannelSlice[],
+  whole?: GroupChannelFigures
 ): GroupChannelFigures | undefined {
   const latest: GroupChannelFigures = { requests: slices.at(-1)?.requests ?? 0 }
   // Each figure is read from the newest slice that measured it, stepping back
   // through the slices until one does.
   for (const figure of CHANNEL_FIGURES) {
+    if (figure.key === 'cache_hit_rate' && whole !== undefined) {
+      const value = spanFigure(whole, figure.key)
+      if (value !== undefined) latest[figure.key] = value
+      continue
+    }
     for (let step = 1; step <= slices.length; step++) {
       const value = sliceFigure(slices.at(-step), figure.key)
       if (value !== undefined) {
@@ -622,6 +634,27 @@ export const CHANNEL_STRIP_BLOCKS = 18
 export type ChannelStripBlock =
   | { slice: GroupChannelSlice; grey: false }
   | { slice?: undefined; grey: true }
+
+/**
+ * Where the strip's ends are when a channel has no slice at all, in Unix
+ * seconds. The strip is as long as any other and grey from end to end, and
+ * its labels then say what span it stands for: the strip is as wide as
+ * CHANNEL_STRIP_BLOCKS slices, laid back from the slice that is under way,
+ * so the left end is that many slices ago and the right end is where the
+ * slice under way ends. They are the same two ends a channel with data would
+ * have if its slices filled the strip up to now, so a grey strip and a full
+ * one line up with each other on the board.
+ */
+export function emptyStripSpan(nowSeconds: number): {
+  from: number
+  to: number
+} {
+  const slice = nowSeconds - (nowSeconds % CHANNEL_SLICE_SECONDS)
+  return {
+    from: slice - (CHANNEL_STRIP_BLOCKS - 1) * CHANNEL_SLICE_SECONDS,
+    to: slice + CHANNEL_SLICE_SECONDS,
+  }
+}
 
 /**
  * The strip's blocks, oldest first. The slices are the group's newest ones

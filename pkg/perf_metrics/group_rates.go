@@ -36,7 +36,7 @@ func recordGroupRate(sample Sample) {
 	// request counts towards tokens per second when it produced tokens, and
 	// towards the first-token time when it reported one, whether or not it
 	// then ended well.
-	if sample.OutputTokens > 0 && sample.GenerationMs > 0 {
+	if sample.OutputTokens > 0 && sample.GenerationMs >= SpeedFloorMs {
 		row.OutputTokens += sample.OutputTokens
 		row.GenerationMs += sample.GenerationMs
 	}
@@ -135,6 +135,15 @@ const (
 	GroupRateSliceSeconds int64 = 300
 	GroupRateSliceCount         = 18
 )
+
+// SpeedFloorMs is how long a request has to generate for its speed to be
+// measured. A request whose whole answer arrived within a few hundred
+// milliseconds of its first token reads as thousands of tokens a second,
+// whatever the model: the time is too short to divide by, and the answer
+// often came in one piece after a long wait. Such a request still counts
+// towards availability, cache and first-token time; only its speed is left
+// out.
+const SpeedFloorMs int64 = 500
 
 // GroupFigures are the four figures a channel's status is read from. Each one
 // is nil when nothing in its window could measure it: no request, no cache

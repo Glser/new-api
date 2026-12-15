@@ -66,7 +66,7 @@ func TestQueryGroupRateSlicesSkipsQuietSlices(t *testing.T) {
 	putRows(t,
 		model.GroupPerfSecond{Group: "alpha", BucketTs: base + 10, RequestCount: 4, SuccessCount: 3},
 		model.GroupPerfSecond{Group: "alpha", BucketTs: base + 1800 + 5, RequestCount: 6, SuccessCount: 6},
-		model.GroupPerfSecond{Group: "alpha", BucketTs: base + 2100 + 1, RequestCount: 2, SuccessCount: 1},
+		model.GroupPerfSecond{Group: "alpha", BucketTs: base + 2100 + 1, RequestCount: 2, SuccessCount: 1, HitInputTokens: 200, CacheReadTokens: 200},
 		model.GroupPerfSecond{Group: "beta", BucketTs: base + 600, RequestCount: 5, SuccessCount: 5},
 	)
 
@@ -83,6 +83,15 @@ func TestQueryGroupRateSlicesSkipsQuietSlices(t *testing.T) {
 	assert.Equal(t, int64(12), whole.Requests)
 	require.NotNil(t, whole.Availability)
 	assert.InDelta(t, 10*100.0/12, *whole.Availability, 1e-9)
+	// The cache hit rate over every slice the strip keeps is the hits of all
+	// of them over the input of all of them, weighted by request and not an
+	// average of slices. The first two slices read 0% on their own and the
+	// newest 100%, so the newest alone swings from one slice to the next; the
+	// whole reads 200 of (40 + 60 + 200).
+	require.NotNil(t, slicesByGroup["alpha"][2].CacheHitRate)
+	assert.InDelta(t, 100.0, *slicesByGroup["alpha"][2].CacheHitRate, 1e-9)
+	require.NotNil(t, whole.CacheHitRate)
+	assert.InDelta(t, 200*100.0/300, *whole.CacheHitRate, 1e-9)
 	assert.Equal(t, GroupFigures{}, wholeByGroup["idle"])
 }
 

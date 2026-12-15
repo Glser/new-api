@@ -101,6 +101,10 @@ export function GroupIqBoard(props: GroupIqBoardProps) {
   // row is put there in the order and takes that row's tag, so it is still
   // on that row when the board is read again.
   const chunks = boardRowChunks(rows)
+  // Read once per drawing of the board, so every strip with no data labels
+  // the same span however many cards there are. The board is drawn again at
+  // each five-minute read, so the span keeps up with the slices.
+  const nowSeconds = Math.floor(Date.now() / 1000)
   const board = (
     <div ref={boardRef} className='flex flex-col gap-4'>
       {chunks.map((chunk) => (
@@ -119,6 +123,7 @@ export function GroupIqBoard(props: GroupIqBoardProps) {
               >
                 <GroupIqCard
                   row={row}
+                  nowSeconds={nowSeconds}
                   renderCardActions={props.renderCardActions}
                 />
               </SortableCard>

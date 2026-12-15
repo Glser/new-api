@@ -96,6 +96,8 @@ function GroupIqCardStatus(props: { row: GroupIqBoardRow }) {
 
 type GroupIqCardProps = {
   row: GroupIqBoardRow
+  /** Now, in Unix seconds, the same for every card on the board; the strip labels the span it stands for when the channel has no data. */
+  nowSeconds?: number
   /** The administrator's controls of the group's checking: the page says what they are and who may use them. */
   renderCardActions?: (row: GroupIqBoardRow) => React.ReactNode
 }
@@ -176,6 +178,8 @@ export function GroupIqCard(props: GroupIqCardProps) {
       <div className='px-4'>
         <GroupIqChannelStrip
           slices={row.slices}
+          whole={row.window}
+          nowSeconds={props.nowSeconds}
           report={<GroupIqReportButton checks={row.checks} />}
         />
       </div>

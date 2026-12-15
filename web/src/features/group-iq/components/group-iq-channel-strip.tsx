@@ -34,6 +34,7 @@ import {
   CHANNEL_SLICE_SECONDS,
   CHANNEL_STRIP_BLOCKS,
   channelFigureLabel,
+  emptyStripSpan,
   figureRange,
   formatChannelFigure,
   formatSpanFigure,
@@ -190,8 +191,8 @@ function ChannelSliceBlock(props: {
 
 /**
  * The three figures the strip is not showing, as one line, so all four are
- * readable at once. A figure the latest slice did not measure is left out
- * rather than shown as a dash among real values.
+ * readable at once. A figure with no value is left out rather than shown as a
+ * dash among real values.
  */
 function OtherFigures(props: {
   latest: GroupChannelFigures | undefined
@@ -215,10 +216,13 @@ function OtherFigures(props: {
 
 /**
  * The channel's status strip: a switch over the four figures with the shown
- * figure's value in the newest slice beside it, a row of blocks coloured by
- * that figure, and under the blocks the other three figures and what the
- * caller puts beside them. A block that has a slice behind it opens what
- * that slice measured.
+ * figure's value beside it, a row of blocks coloured by that figure, and
+ * under the blocks the other three figures and what the caller puts beside
+ * them. A block that has a slice behind it opens what that slice measured.
+ *
+ * A figure's value is that of the newest slice that measured it, except the
+ * cache hit rate, which is read over the whole of `whole`: it moves too much
+ * from one five-minute slice to the next to be read off a single one.
  *
  * The row is always CHANNEL_STRIP_BLOCKS wide. The slices are the group's
  * newest ones that hold a request, and they fill the row from the right; the
@@ -229,16 +233,31 @@ function OtherFigures(props: {
  */
 export function GroupIqChannelStrip(props: {
   slices: GroupChannelSlice[]
+  /** The four figures over every slice of the strip together. */
+  whole?: GroupChannelFigures
+  /**
+   * Now, in Unix seconds, shared by every strip on the board so that strips
+   * with no data all show the same span. Omitted, the strip reads the clock
+   * itself.
+   */
+  nowSeconds?: number
   /** Shown at the end of the line under the blocks: the way into the IQ test's report. */
   report?: React.ReactNode
 }) {
   const { t } = useTranslation()
   const [activeKey, setActiveKey] = useState<ChannelFigureKey>('availability')
   const range = figureRange(props.slices, activeKey)
-  const latest = latestFigures(props.slices)
+  const latest = latestFigures(props.slices, props.whole)
   const blocks = stripBlocks(props.slices)
   const oldest = props.slices[0]
   const newest = props.slices.at(-1)
+  // A strip with no slice labels the span it stands for instead, so its line
+  // under the blocks is laid out like any other card's.
+  const empty = emptyStripSpan(
+    props.nowSeconds ?? Math.floor(Date.now() / 1000)
+  )
+  const from = oldest ? oldest.start_ts : empty.from
+  const to = newest ? newest.start_ts + CHANNEL_SLICE_SECONDS : empty.to
 
   return (
     <div className='min-w-0 flex-1'>
@@ -295,10 +314,8 @@ export function GroupIqChannelStrip(props: {
         )}
       </div>
       <div className='text-muted-foreground mt-1 flex justify-between gap-2 text-xs tabular-nums'>
-        <span>{oldest ? timeOfDay(oldest.start_ts) : ''}</span>
-        <span>
-          {newest ? timeOfDay(newest.start_ts + CHANNEL_SLICE_SECONDS) : ''}
-        </span>
+        <span>{timeOfDay(from)}</span>
+        <span>{timeOfDay(to)}</span>
       </div>
       <div className='text-muted-foreground mt-2 flex items-center justify-between gap-3 text-xs'>
         <OtherFigures latest={latest} activeKey={activeKey} />
