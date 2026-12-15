@@ -1124,6 +1124,76 @@ func TestGroupIQChanshuiRunsTheWholeAudit(t *testing.T) {
 	assert.Equal(t, false, (*submitted)["iq_vision_only"])
 }
 
+// fakeManxueProvider stands in for manxue.ai: it answers a create with a test
+// id and a poll with a finished test, and keeps the body of the create.
+type fakeManxueProvider struct {
+	server     *httptest.Server
+	submitBody atomic.Pointer[map[string]any]
+}
+
+func startFakeManxueProvider(t *testing.T) *fakeManxueProvider {
+	t.Helper()
+	provider := &fakeManxueProvider{}
+	provider.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tests":
+			var body map[string]any
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			provider.submitBody.Store(&body)
+			_, _ = w.Write([]byte(`{"id":"t1","benchmark":"pelican","status":"running","phase":"generating"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tests/t1":
+			_, _ = w.Write([]byte(`{"id":"t1","benchmark":"pelican","status":"succeeded","phase":"complete",
+				"assessment":{"quality":"normal","label":"正常","reason":"分类结果为正常"},
+				"result":{"duration_ms":87218,"input_tokens":113,"output_tokens":4073}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(provider.server.Close)
+	return provider
+}
+
+// groupIQManxueTarget is a target checked by manxue for reasoning.
+func groupIQManxueTarget(providerEndpoint string) *model.GroupIQTarget {
+	return &model.GroupIQTarget{
+		Group: "vip", ModelName: "some-model-only-this-gateway-serves",
+		IntervalMinutes: 60, ProviderEndpoint: providerEndpoint, Enabled: true,
+		Provider: model.GroupIQProviderManxue, Scope: model.GroupIQScopeReasoning,
+	}
+}
+
+// A check by manxue hands the service the gateway address ending in "/v1".
+// The service appends "/responses" to the address as it stands, so without
+// that suffix it asked for the site root's "/responses", which this gateway
+// answers with its front page, and every check failed with "a web page
+// instead of an API response" (27 of 27 on production between 2026-12-12
+// and 2026-12-15). chanshui is handed the address without the suffix, as it
+// appends the protocol path of its own choosing, and that is what the
+// chanshui tests above still read.
+func TestGroupIQManxueIsHandedTheGatewayAddressEndingInV1(t *testing.T) {
+	setupGroupIQTest(t)
+	provider := startFakeManxueProvider(t)
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1}`))
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"default","vip":"vip"}`))
+
+	outcome := service.RunGroupIQCheck(context.Background(), groupIQManxueTarget(provider.server.URL), service.GroupIQCredential{Key: "typed-in-key"})
+
+	require.Equal(t, model.GroupIQRunStatusSucceeded, outcome.Status, "the error was: %v", outcome.Err)
+	require.NotNil(t, outcome.Provider)
+	assert.Equal(t, 100, outcome.Provider.Score, "a normal classification is a perfect score")
+
+	submitted := provider.submitBody.Load()
+	require.NotNil(t, submitted)
+	assert.Equal(t, "pelican", (*submitted)["benchmark"])
+	assert.Equal(t, "some-model-only-this-gateway-serves", (*submitted)["model"], "the model name is sent as given")
+	assert.Equal(t, "typed-in-key", (*submitted)["api_key"])
+	baseURL, _ := (*submitted)["base_url"].(string)
+	assert.True(t, strings.HasSuffix(baseURL, "/v1"),
+		"the service appends /responses to the address as it stands, got %q", baseURL)
+	assert.False(t, strings.HasSuffix(baseURL, "/v1/v1"), "the suffix is added once, got %q", baseURL)
+}
+
 // chanshui refuses a create with 429 when this address has made one in the
 // last minute. That is reported as the service being full, and nothing the
 // service said is repeated: its answer can echo the key that was submitted.

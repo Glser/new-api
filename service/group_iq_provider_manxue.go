@@ -67,6 +67,20 @@ func (manxueGroupIQProvider) Validate(request GroupIQCheckRequest) error {
 	return nil
 }
 
+// groupIQManxueBaseURL is the address the service calls this gateway at. Its
+// API takes an OpenAI-style base URL and appends "/responses" to it as it
+// stands, so the address has to end in "/v1". The gateway address is kept
+// without that suffix, because chanshui appends the protocol path of its own
+// choosing; without it here the service asked for "<site root>/responses",
+// which this gateway answers with its front page.
+func groupIQManxueBaseURL(gatewayEndpoint string) string {
+	address := strings.TrimRight(strings.TrimSpace(gatewayEndpoint), "/")
+	if strings.HasSuffix(strings.ToLower(address), "/v1") {
+		return address
+	}
+	return address + "/v1"
+}
+
 // Submit starts one pelican-ride test. The service calls this gateway back at
 // the given address with the submitted key, so the key is the credential of
 // the check the way it is for every other service.
@@ -75,9 +89,7 @@ func (manxueGroupIQProvider) Submit(ctx context.Context, request GroupIQCheckReq
 	if err != nil {
 		return groupIQSubmission{}, err
 	}
-	// The base URL the service appends "/responses" to. It must be the public
-	// HTTPS address of this gateway without a trailing slash.
-	baseURL := strings.TrimRight(strings.TrimSpace(request.GatewayEndpoint), "/")
+	baseURL := groupIQManxueBaseURL(request.GatewayEndpoint)
 	payload, err := common.Marshal(map[string]any{
 		"benchmark": groupIQManxueBenchmarkPelican,
 		"base_url":  baseURL,
