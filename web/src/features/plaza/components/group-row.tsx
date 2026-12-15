@@ -63,7 +63,7 @@ export function PlazaGroupRow(props: {
   groupPriceCurrency?: Record<string, GroupPriceCurrency>
   /**
    * /api/pricing usable_group 是「分组名 -> 描述」。
-   * 胶囊统一展示分组名称。
+   * 胶囊上展示分组名称，描述放在倍率悬浮提示的顶部。
    */
   usableGroup?: PricingUsableGroup
   value: string
@@ -122,6 +122,7 @@ export function PlazaGroupRow(props: {
                   groupRatio: ratio,
                   usdOfficial: effectiveUsdOfficial,
                   mixedCurrencies: effectiveMixedCurrencies,
+                  description: props.usableGroup?.[group],
                 },
         },
       ]

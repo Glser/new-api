@@ -33,6 +33,8 @@ export type PlazaFilterChipOption = {
     groupRatio: number
     usdOfficial: boolean
     mixedCurrencies?: boolean
+    /** The group's description, shown at the top of the hint. */
+    description?: string
   }
 }
 

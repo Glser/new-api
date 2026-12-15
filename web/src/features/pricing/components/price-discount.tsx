@@ -33,6 +33,8 @@ type PriceDiscountProps = {
   groupRatio: number
   usdOfficial: boolean
   mixedCurrencies?: boolean
+  /** What the group is, as an administrator described it; shown at the top of the hint when given. */
+  description?: string
 }
 
 export function PriceDiscountHint(
@@ -41,12 +43,16 @@ export function PriceDiscountHint(
   const { t } = useTranslation()
   const discount = getPriceDiscount(props.groupRatio, props.usdOfficial)
   const effectiveRatio = formatPriceRatio(discount.effectiveRatio)
+  const description = props.description?.trim()
 
   return (
     <Tooltip>
       <TooltipTrigger render={props.children} />
       <TooltipContent className='block max-w-72 space-y-2'>
-        <p className='font-medium'>{t('Price calculation')}</p>
+        {description && <p className='whitespace-pre-line'>{t(description)}</p>}
+        <p className={cn('font-medium', description && 'border-t pt-2')}>
+          {t('Price calculation')}
+        </p>
         <dl className='grid grid-cols-[auto_1fr] gap-x-5 gap-y-1.5'>
           {props.usdOfficial && (
             <>
