@@ -214,20 +214,51 @@ func groupIQHistoryFilter(c *gin.Context, target *model.GroupIQTarget, limit int
 	return filter
 }
 
-// GetGroupIQRuns returns the check history of one target.
-func GetGroupIQRuns(c *gin.Context) {
+func visibleGroupIQTarget(c *gin.Context) *model.GroupIQTarget {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil || id <= 0 {
 		common.ApiErrorMsg(c, "invalid target id")
-		return
+		return nil
 	}
 	target, err := model.GetGroupIQTargetByID(id)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		common.ApiError(c, err)
-		return
+		return nil
 	}
 	if target == nil || (c.GetInt("role") < common.RoleAdminUser && !service.GroupInUserUsableGroups(c.GetString("group"), target.Group)) {
 		common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("Target not found"))
+		return nil
+	}
+	return target
+}
+
+// GetGroupIQPelicanAnimation serves a single work as JSON, never as an HTML page.
+func GetGroupIQPelicanAnimation(c *gin.Context) {
+	target := visibleGroupIQTarget(c)
+	if target == nil {
+		return
+	}
+	runID, err := strconv.ParseInt(c.Param("run_id"), 10, 64)
+	if err != nil || runID <= 0 {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid run id"))
+		return
+	}
+	html, err := model.GetGroupIQPelicanHTML(groupIQHistoryFilter(c, target, 1), runID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("Animation not found"))
+		return
+	}
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, gin.H{"html": html})
+}
+
+// GetGroupIQRuns returns the check history of one target.
+func GetGroupIQRuns(c *gin.Context) {
+	target := visibleGroupIQTarget(c)
+	if target == nil {
 		return
 	}
 	runs, err := model.ListGroupIQRuns(groupIQHistoryFilter(c, target, 100))

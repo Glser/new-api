@@ -178,6 +178,9 @@ type GroupIQRun struct {
 	// is 0 there and the figures below are what its result rests on.
 	Score    int  `json:"score"`
 	HasScore bool `json:"has_score" gorm:"default:false"`
+	// Artwork shares the run's retention and permissions. Never load it for the board.
+	PelicanHTML         []byte `json:"-" gorm:"size:1048576"`
+	HasPelicanAnimation bool   `json:"has_pelican_animation,omitempty" gorm:"default:false"`
 	// Tokens is how many tokens the check used, when the service reports it.
 	Tokens      int    `json:"tokens"`
 	ErrorCode   string `json:"error_code" gorm:"type:varchar(64);default:''"`
@@ -453,6 +456,7 @@ func InsertGroupIQRun(run *GroupIQRun) error {
 	if run.CreatedAt == 0 {
 		run.CreatedAt = common.GetTimestamp()
 	}
+	run.HasPelicanAnimation = len(run.PelicanHTML) > 0
 	return DB.Create(run).Error
 }
 
@@ -481,8 +485,17 @@ func ListGroupIQRuns(filter GroupIQRunFilter) ([]*GroupIQRun, error) {
 	}
 	limit = min(limit, 1000)
 	var runs []*GroupIQRun
-	err := filter.query().Order("id desc").Limit(limit).Find(&runs).Error
+	err := filter.query().Omit("PelicanHTML").Order("id desc").Limit(limit).Find(&runs).Error
 	return runs, err
+}
+
+// GetGroupIQPelicanHTML uses the same target and historical group as the report.
+func GetGroupIQPelicanHTML(filter GroupIQRunFilter, runID int64) (string, error) {
+	var run GroupIQRun
+	err := filter.query().Select("pelican_html").
+		Where("id = ? AND provider = ? AND status = ? AND has_pelican_animation = ?", runID, GroupIQProviderManxue, GroupIQRunStatusSucceeded, true).
+		Take(&run).Error
+	return string(run.PelicanHTML), err
 }
 
 // GroupIQHistorySlots is how many earlier checks the board draws for a target.

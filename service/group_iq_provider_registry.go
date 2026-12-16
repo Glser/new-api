@@ -62,6 +62,8 @@ type GroupIQCheckResult struct {
 	// ErrorMessage is a text the service attached to the outcome: why a
 	// failed check failed, or what a finished one rests on.
 	ErrorMessage string
+	// PelicanHTML is an untrusted, self-contained animation returned by Manxue.
+	PelicanHTML string `json:"-"`
 	// AllFailed is set by the service when none of its attempts produced an
 	// answer: the gateway could not be reached or refused the key, so the
 	// check is a failure and not a score.

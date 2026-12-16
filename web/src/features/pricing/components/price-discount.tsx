@@ -38,81 +38,115 @@ type PriceDiscountProps = {
 }
 
 export function PriceDiscountHint(
-  props: PriceDiscountProps & { children: ReactElement }
+  props: PriceDiscountProps & {
+    children: ReactElement
+    variant?: 'group' | 'summary'
+  }
 ) {
   const { t } = useTranslation()
   const discount = getPriceDiscount(props.groupRatio, props.usdOfficial)
   const effectiveRatio = formatPriceRatio(discount.effectiveRatio)
+  const groupRatio = formatPriceRatio(discount.groupRatio)
   const description = props.description?.trim()
+  const isGroup = props.variant === 'group'
 
   return (
     <Tooltip>
       <TooltipTrigger render={props.children} />
       <TooltipContent className='block max-w-72 space-y-2'>
-        {description && <p className='whitespace-pre-line'>{t(description)}</p>}
-        <p className={cn('font-medium', description && 'border-t pt-2')}>
-          {t('Price calculation')}
-        </p>
-        <dl className='grid grid-cols-[auto_1fr] gap-x-5 gap-y-1.5'>
+        {isGroup ? (
+          description && (
+            <p className='border-b pb-2 font-medium whitespace-pre-line'>
+              {t(description)}
+            </p>
+          )
+        ) : (
+          <p className='font-medium'>{t('Price calculation')}</p>
+        )}
+        <dl className='grid grid-cols-[auto_1fr] items-center gap-x-5 gap-y-1.5'>
+          {isGroup && (
+            <>
+              <dt className='text-muted-foreground'>
+                {t('Actual multiplier')}
+              </dt>
+              <dd className='text-right font-mono tabular-nums'>
+                ×{groupRatio}
+              </dd>
+            </>
+          )}
           {props.usdOfficial && (
             <>
               <dt className='text-muted-foreground'>
                 {t('Fixed exchange rate')}
               </dt>
-              <dd className='text-right font-mono'>1 USD = 7 CNY</dd>
+              <dd className='text-right font-mono whitespace-nowrap'>
+                1 USD = {discount.exchangeRate} CNY
+              </dd>
             </>
           )}
-          <dt className='text-muted-foreground'>
-            {props.mixedCurrencies
-              ? t('USD official price ratio')
-              : t('Price ratio')}
-          </dt>
-          <dd className='text-right font-mono tabular-nums'>
-            {props.usdOfficial ? `÷ ${discount.exchangeRate} = ` : '×'}
-            {effectiveRatio}
-          </dd>
-          {props.mixedCurrencies && (
+          {isGroup ? (
             <>
-              <dt className='text-muted-foreground'>
-                {t('CNY official price ratio')}
-              </dt>
+              <dt className='font-medium'>{t('Discount ratio')}</dt>
+              <dd className='flex flex-col items-end gap-1 font-mono font-semibold tabular-nums'>
+                <span className='rounded bg-lime-400 px-1.5 text-black'>
+                  {props.mixedCurrencies && 'USD '}×{effectiveRatio}
+                </span>
+                {props.mixedCurrencies && (
+                  <span className='rounded bg-lime-400 px-1.5 text-black'>
+                    CNY ×{groupRatio}
+                  </span>
+                )}
+              </dd>
+            </>
+          ) : (
+            <>
+              <dt className='text-muted-foreground'>{t('Price ratio')}</dt>
               <dd className='text-right font-mono tabular-nums'>
-                ×{formatPriceRatio(discount.groupRatio)}
+                {props.usdOfficial ? `÷ ${discount.exchangeRate} = ` : '×'}
+                {effectiveRatio}
               </dd>
             </>
           )}
         </dl>
-        <p className='text-muted-foreground border-t pt-2'>
-          {t('Group price divided by official price in the same currency.')}
-          {props.mixedCurrencies && (
-            <span className='mt-1 block'>
-              {t("Discounts vary with the model's official price currency.")}
-            </span>
-          )}
-          {!props.mixedCurrencies && discount.discountPercent > 0 && (
-            <span className='text-foreground ml-1 font-medium'>
-              {t('Save {{percent}}%', { percent: discount.discountPercent })}
-            </span>
-          )}
-        </p>
+        {!isGroup && (
+          <p className='text-muted-foreground border-t pt-2'>
+            {t('Group price divided by official price in the same currency.')}
+            {discount.discountPercent > 0 && (
+              <span className='text-foreground ml-1 font-medium'>
+                {t('Save {{percent}}%', { percent: discount.discountPercent })}
+              </span>
+            )}
+          </p>
+        )}
       </TooltipContent>
     </Tooltip>
   )
 }
 
 export function PriceRatioBadge(
-  props: PriceDiscountProps & { className?: string }
+  props: PriceDiscountProps & {
+    className?: string
+    showOfficialPrice?: boolean
+  }
 ) {
+  const { t } = useTranslation()
   const discount = getPriceDiscount(props.groupRatio, props.usdOfficial)
   return (
     <PriceDiscountHint
+      variant={props.showOfficialPrice ? 'group' : 'summary'}
+      description={props.description}
       groupRatio={props.groupRatio}
       usdOfficial={props.usdOfficial}
     >
       <span
         tabIndex={0}
-        className='focus-visible:outline-ring inline-flex cursor-help rounded focus-visible:outline-2'
+        className='focus-visible:outline-ring inline-flex cursor-help items-center gap-1.5 rounded whitespace-nowrap focus-visible:outline-2'
       >
+        {props.showOfficialPrice && (
+          <span className='text-muted-foreground font-sans text-xs'>
+            {t('Official price')}
+          </span>
+        )}
         <GroupMultiplierBadge
           ratio={discount.effectiveRatio}
           label={`×${formatPriceRatio(discount.effectiveRatio)}`}

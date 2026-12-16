@@ -40,6 +40,8 @@ export const groupIqQueryKeys = {
   runLists: () => [...groupIqQueryKeys.all, 'runs'] as const,
   runs: (targetId: number) =>
     [...groupIqQueryKeys.runLists(), targetId] as const,
+  animation: (targetId: number, runId: number) =>
+    [...groupIqQueryKeys.runs(targetId), runId, 'animation'] as const,
 }
 
 export const GROUP_IQ_RESOURCE = 'group_iq'

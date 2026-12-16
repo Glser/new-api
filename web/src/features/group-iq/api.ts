@@ -67,6 +67,18 @@ export async function getGroupIqRuns(
   return requireServerSuccess(res.data)
 }
 
+export async function getGroupIqAnimation(
+  targetId: number,
+  runId: number,
+  signal: AbortSignal
+): Promise<string> {
+  const res = await api.get<ApiResponse<{ html: string }>>(
+    `/api/group-iq/board/${targetId}/runs/${runId}/animation`,
+    { signal, disableDuplicate: true, skipErrorHandler: true }
+  )
+  return requireServerSuccess(res.data).data.html
+}
+
 export async function addGroupIqTarget(
   input: GroupIqTargetInput
 ): Promise<ApiResponse<GroupIqTarget>> {

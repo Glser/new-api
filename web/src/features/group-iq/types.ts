@@ -99,6 +99,7 @@ export type GroupIqRun = {
   official_latency_max: number
   /** The service's own 0-100 score of the check, when it gives one: the paper score of a reasoning test, or the total of an audit. */
   has_score?: boolean
+  has_pelican_animation?: boolean
   score: number
   /** How many tokens the check used, when the service reports it. */
   tokens: number

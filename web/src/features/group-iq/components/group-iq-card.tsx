@@ -32,7 +32,7 @@ import {
 import { getLobeIcon } from '@/lib/lobe-icon'
 
 import { healthLabel, healthOf, type GroupIqHealth } from '../lib'
-import type { GroupIqBoardRow, GroupIqCheck, GroupIqTarget } from '../types'
+import type { GroupIqBoardRow, GroupIqCheck } from '../types'
 import { GroupIqChannelStrip } from './group-iq-channel-strip'
 import { GroupIqCheckLine } from './group-iq-check-line'
 import { GroupIqHistoryDialog } from './group-iq-history-dialog'
@@ -51,27 +51,14 @@ const healthVariant: Record<GroupIqHealth, StatusVariant> = {
  */
 function GroupIqReportButton(props: { checks: GroupIqCheck[] }) {
   const { t } = useTranslation()
-  const [openFor, setOpenFor] = useState<GroupIqTarget | null>(null)
+  const [open, setOpen] = useState(false)
   return (
     <>
-      <Button
-        size='sm'
-        variant='outline'
-        onClick={() => setOpenFor(props.checks[0]?.target ?? null)}
-      >
-        {t('Detection report')}
+      <Button size='sm' variant='outline' onClick={() => setOpen(true)}>
+        {t('IQ test report')}
       </Button>
-      {openFor && (
-        <GroupIqHistoryDialog
-          target={openFor}
-          history={
-            props.checks.find((check) => check.target.id === openFor.id)
-              ?.history ?? []
-          }
-          onOpenChange={(open) => {
-            if (!open) setOpenFor(null)
-          }}
-        />
+      {open && (
+        <GroupIqHistoryDialog checks={props.checks} onOpenChange={setOpen} />
       )}
     </>
   )

@@ -31,6 +31,7 @@ import {
   historyTone,
 } from '../lib'
 import type { GroupIqRun } from '../types'
+import { GroupIqPelicanPreview } from './group-iq-pelican-preview'
 
 export function GroupIqRunSummary({ run }: { run: GroupIqRun }) {
   const { t } = useTranslation()
@@ -40,6 +41,7 @@ export function GroupIqRunSummary({ run }: { run: GroupIqRun }) {
   let result = t('Completed')
   if (status === 'failed') result = t('Failed')
   else if (status === 'running') result = t('Checking')
+  else if (run.provider === 'manxue') result = t('Inconclusive')
   else if (graded > 0) result = t('{{ok}} / {{graded}} right', { ok, graded })
 
   return (
@@ -118,7 +120,10 @@ export function GroupIqRunDetails({ run }: { run: GroupIqRun }) {
   const metrics = [
     {
       label: t('Reasoning questions correct'),
-      value: graded > 0 ? [run.ok, graded].join(' / ') : null,
+      value:
+        run.provider !== 'manxue' && graded > 0
+          ? [run.ok, graded].join(' / ')
+          : null,
     },
     {
       label: t('Total tokens'),
@@ -157,6 +162,9 @@ export function GroupIqRunDetails({ run }: { run: GroupIqRun }) {
         <p className='border-destructive/40 border-s-2 ps-2 text-sm wrap-anywhere whitespace-pre-wrap'>
           {reason}
         </p>
+      )}
+      {run.provider === 'manxue' && run.status === 'succeeded' && (
+        <GroupIqPelicanPreview run={run} />
       )}
       <DetailedReportLink run={run} />
     </div>

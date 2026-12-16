@@ -91,7 +91,7 @@ export function PlazaFilterChip(props: {
       onClick={props.onClick}
       aria-pressed={active}
       aria-label={props.iconOnly ? option.label : undefined}
-      title={option.label}
+      title={option.priceDiscount ? undefined : option.label}
       className={cn(
         'relative h-[25px] max-w-full shrink-0 gap-1 overflow-hidden rounded-full border px-2.5 text-xs font-medium',
         'transition duration-200 hover:-translate-y-px',
@@ -129,10 +129,10 @@ export function PlazaFilterChip(props: {
           {option.icon}
         </span>
       )}
-      {/* 名称和右侧数量/倍率同一行高、垂直居中，避免小字偏上或偏下。 */}
+      {/* 名称保留上下留白，避免缩放时 truncate 裁掉字母下伸部分。 */}
       {!props.iconOnly && (
         <span className='relative inline-flex min-w-0 items-center gap-1'>
-          <span className='truncate leading-none'>{option.label}</span>
+          <span className='truncate leading-normal'>{option.label}</span>
           {option.suffix && (
             <span
               className={cn(
@@ -161,7 +161,9 @@ export function PlazaFilterChip(props: {
 
   if (option.priceDiscount) {
     return (
-      <PriceDiscountHint {...option.priceDiscount}>{chip}</PriceDiscountHint>
+      <PriceDiscountHint variant='group' {...option.priceDiscount}>
+        {chip}
+      </PriceDiscountHint>
     )
   }
   return chip

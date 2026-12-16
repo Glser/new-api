@@ -34,7 +34,10 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
-import { StaticDataTable } from '@/components/data-table'
+import {
+  StaticDataTable,
+  type StaticDataTableColumn,
+} from '@/components/data-table'
 import {
   sideDrawerContentClassName,
   sideDrawerHeaderClassName,
@@ -149,7 +152,7 @@ function PricingHeading(props: {
   if (props.hideTitle || !props.official) return null
   return (
     <SectionTitle className='items-baseline gap-2'>
-      {t('Official price')}
+      {t('Official reference price')}
       {props.unitHint ? (
         <span className='text-muted-foreground translate-y-px text-[10px] font-medium tracking-normal'>
           {props.unitHint}
@@ -900,6 +903,23 @@ function ProviderGroupPricingSection(
   const priceHeadClass = cn(thClass, 'text-center')
   const priceCellClass = 'py-2.5 text-center font-mono'
 
+  const renderGroupHeading = (group: string, ratio: number) => {
+    if (props.official) return null
+    return (
+      <div className='flex items-center justify-between gap-3'>
+        <span className='min-w-0 text-sm font-medium wrap-anywhere'>
+          {group}
+        </span>
+        <PriceRatioBadge
+          showOfficialPrice
+          description={props.usableGroup[group]}
+          groupRatio={ratio}
+          usdOfficial={showUsdOfficial}
+        />
+      </div>
+    )
+  }
+
   if (isDynamicPricingModel(props.model)) {
     const dynamicTiers = props.model.billing_usage_schema
       ? getTaskPricingDisplayTiers(
@@ -1001,15 +1021,7 @@ function ProviderGroupPricingSection(
 
             return (
               <div key={group} className='space-y-2'>
-                {!props.official && (
-                  <div className='flex items-center justify-between gap-3'>
-                    <span className='text-sm font-medium'>{group}</span>
-                    <PriceRatioBadge
-                      groupRatio={ratio}
-                      usdOfficial={showUsdOfficial}
-                    />
-                  </div>
-                )}
+                {renderGroupHeading(group, ratio)}
                 <StaticDataTable
                   tableClassName='text-sm'
                   headerRowClassName='hover:bg-transparent'
@@ -1214,6 +1226,40 @@ function ProviderGroupPricingSection(
     )
   }
 
+  const columns: StaticDataTableColumn<string>[] = isTokenBased
+    ? [
+        {
+          id: 'input',
+          header: t('Input'),
+          className: priceHeadClass,
+          cellClassName: priceCellClass,
+          cell: (group: string) => renderGroupPrice(group, 'input'),
+        },
+        {
+          id: 'output',
+          header: t('Output'),
+          className: priceHeadClass,
+          cellClassName: priceCellClass,
+          cell: (group: string) => renderGroupPrice(group, 'output'),
+        },
+        ...extraPriceTypes.map((ep) => ({
+          id: ep.type,
+          header: ep.label,
+          className: priceHeadClass,
+          cellClassName: priceCellClass,
+          cell: (group: string) => renderGroupPrice(group, ep.type),
+        })),
+      ]
+    : [
+        {
+          id: 'price',
+          header: t('Price'),
+          className: priceHeadClass,
+          cellClassName: priceCellClass,
+          cell: renderFixedGroupPrice,
+        },
+      ]
+
   return (
     <section>
       <PricingHeading
@@ -1221,78 +1267,23 @@ function ProviderGroupPricingSection(
         hideTitle={props.hideTitle}
         unitHint={isTokenBased ? tokenUnitHint : null}
       />
-      <StaticDataTable
-        tableClassName='text-sm'
-        headerRowClassName='hover:bg-transparent'
-        data={availableGroups}
-        getRowKey={(group) => group}
-        columns={[
-          ...(!props.official
-            ? [
-                {
-                  id: 'group',
-                  header: t('Group'),
-                  className: thClass,
-                  cellClassName: 'py-2.5',
-                  cell: (group: string) => group,
-                },
-              ]
-            : []),
-          ...(isTokenBased
-            ? [
-                {
-                  id: 'input',
-                  header: t('Input'),
-                  className: priceHeadClass,
-                  cellClassName: priceCellClass,
-                  cell: (group: string) => renderGroupPrice(group, 'input'),
-                },
-                {
-                  id: 'output',
-                  header: t('Output'),
-                  className: priceHeadClass,
-                  cellClassName: priceCellClass,
-                  cell: (group: string) => renderGroupPrice(group, 'output'),
-                },
-                ...extraPriceTypes.map((ep) => ({
-                  id: ep.type,
-                  header: ep.label,
-                  className: priceHeadClass,
-                  cellClassName: priceCellClass,
-                  cell: (group: string) => renderGroupPrice(group, ep.type),
-                })),
-              ]
-            : [
-                {
-                  id: 'price',
-                  header: t('Price'),
-                  className: priceHeadClass,
-                  cellClassName: priceCellClass,
-                  cell: renderFixedGroupPrice,
-                },
-              ]),
-          ...(!props.official
-            ? [
-                {
-                  id: 'ratio',
-                  header: t('Group discount'),
-                  className: cn(thClass, 'text-center'),
-                  cellClassName:
-                    'text-muted-foreground py-2.5 text-center font-mono',
-                  cell: (group: string) => (
-                    <PriceRatioBadge
-                      groupRatio={getConfiguredGroupRatio(
-                        props.groupRatio,
-                        group
-                      )}
-                      usdOfficial={showUsdOfficial}
-                    />
-                  ),
-                },
-              ]
-            : []),
-        ]}
-      />
+      <div className='space-y-3'>
+        {availableGroups.map((group) => (
+          <div key={group} className='space-y-2'>
+            {renderGroupHeading(
+              group,
+              getConfiguredGroupRatio(props.groupRatio, group)
+            )}
+            <StaticDataTable
+              tableClassName='text-sm'
+              headerRowClassName='hover:bg-transparent'
+              data={[group]}
+              getRowKey={(row) => row}
+              columns={columns}
+            />
+          </div>
+        ))}
+      </div>
     </section>
   )
 }

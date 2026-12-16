@@ -610,7 +610,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
             {officialVsSite && officialPriceParts.length > 0 ? (
               <div className='grid min-w-0 grid-cols-[max-content_max-content_minmax(0,1fr)_max-content_max-content] items-baseline gap-x-1.5 gap-y-0.5'>
                 <span className='text-muted-foreground/70 col-start-1 row-start-1 text-left text-[11px] leading-none'>
-                  {t('Official price')}
+                  {t('Official')}
                 </span>
                 {officialPriceParts[0] && (
                   <CompactTokenPricePart

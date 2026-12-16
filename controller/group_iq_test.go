@@ -369,6 +369,33 @@ func TestGroupIQRefusesGroupTheRootUserCannotUse(t *testing.T) {
 	assert.Zero(t, count, "no token is issued for a group the root user cannot use")
 }
 
+func TestGroupIQScheduledPassLimitsAfterGrouping(t *testing.T) {
+	db := setupGroupIQTest(t)
+	addTarget := func(group, provider string) {
+		t.Helper()
+		target := groupIQTestTarget("https://provider.invalid")
+		target.Group, target.Provider, target.ModelName = group, provider, provider+"-model"
+		target.QuietStart, target.QuietEnd = "00:00", "00:00"
+		require.NoError(t, db.Create(target).Error)
+	}
+	addTarget("vip", model.GroupIQProviderChanshui)
+	addTarget("vip", model.GroupIQProviderManxue)
+
+	targets, err := groupIqTargetsForPass(groupIQTaskPayload{})
+	require.NoError(t, err)
+	require.Len(t, targets, 1)
+	assert.Equal(t, model.GroupIQProviderChanshui, targets[0].Provider)
+
+	// Multiple checks in the first group must only use one slot in the pass.
+	for i := range groupIQMaxPerPass {
+		addTarget("group-"+strconv.Itoa(i), model.GroupIQProviderChanshui)
+	}
+	targets, err = groupIqTargetsForPass(groupIQTaskPayload{})
+	require.NoError(t, err)
+	require.Len(t, targets, groupIQMaxPerPass)
+	assert.Equal(t, "group-"+strconv.Itoa(groupIQMaxPerPass-2), targets[len(targets)-1].Group)
+}
+
 func TestGroupIqTargetsDueOnlyAfterOwnInterval(t *testing.T) {
 	db := setupGroupIQTest(t)
 	now := common.GetTimestamp()
@@ -1145,7 +1172,7 @@ func startFakeManxueProvider(t *testing.T) *fakeManxueProvider {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tests/t1":
 			_, _ = w.Write([]byte(`{"id":"t1","benchmark":"pelican","status":"succeeded","phase":"complete",
 				"assessment":{"quality":"normal","label":"正常","reason":"分类结果为正常"},
-				"result":{"duration_ms":87218,"input_tokens":113,"output_tokens":4073}}`))
+				"result":{"html":"<svg>pelican</svg>","duration_ms":87218,"input_tokens":113,"output_tokens":4073}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -1284,4 +1311,55 @@ func TestGroupIQChanshuiCheckIsRecordedWithItsService(t *testing.T) {
 	var stored string
 	require.NoError(t, db.Model(&model.GroupIQRun{}).Select("error_detail").Where("id = ?", run.Id).Scan(&stored).Error)
 	assert.NotContains(t, stored, "typed-in-key", "the key is nowhere in the record")
+}
+
+func TestGroupIQPelicanAnimationVisibility(t *testing.T) {
+	db := setupGroupIQTest(t)
+	provider := startFakeManxueProvider(t)
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1}`))
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"default","vip":"vip"}`))
+	target := groupIQManxueTarget(provider.server.URL)
+	require.NoError(t, db.Create(target).Error)
+	require.Equal(t, model.GroupIQRunStatusSucceeded, checkGroupIQTarget(context.Background(), target, true, "typed-in-key"))
+	runs, err := model.ListGroupIQRuns(model.GroupIQRunFilter{Target: target.Id})
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+	run := runs[0]
+	require.True(t, run.HasPelicanAnimation)
+	require.Empty(t, run.PelicanHTML)
+	router := gin.New()
+	router.GET("/:id/runs/:run_id/animation", func(c *gin.Context) {
+		c.Set("role", common.RoleCommonUser)
+		c.Set("group", "default")
+		GetGroupIQPelicanAnimation(c)
+	})
+	fetch := func(id int, runID int64) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/"+strconv.Itoa(id)+"/runs/"+strconv.FormatInt(runID, 10)+"/animation", nil))
+		return response
+	}
+	response := fetch(target.Id, run.Id)
+	require.Equal(t, http.StatusOK, response.Code)
+	require.Contains(t, response.Header().Get("Content-Type"), "application/json")
+	var payload struct{ Data struct{ HTML string } }
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &payload))
+	assert.Equal(t, "<svg>pelican</svg>", payload.Data.HTML)
+	other := model.GroupIQTarget{Group: "default", ModelName: "other"}
+	require.NoError(t, db.Create(&other).Error)
+	assert.Equal(t, http.StatusNotFound, fetch(other.Id, run.Id).Code)
+	require.NoError(t, db.Model(run).Update("group", "private").Error)
+	assert.Equal(t, http.StatusNotFound, fetch(target.Id, run.Id).Code)
+	require.NoError(t, db.Model(target).Update("group", "private").Error)
+	assert.Equal(t, http.StatusNotFound, fetch(target.Id, run.Id).Code)
+}
+
+func TestGroupIQManxueDiscardsArtworkEchoingKey(t *testing.T) {
+	setupGroupIQTest(t)
+	provider := startFakeManxueProvider(t)
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1}`))
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"default","vip":"vip"}`))
+	outcome := service.RunGroupIQCheck(context.Background(), groupIQManxueTarget(provider.server.URL), service.GroupIQCredential{Key: "sk-pelican"})
+	require.NotNil(t, outcome.Provider)
+	assert.Empty(t, outcome.Provider.PelicanHTML)
+	assert.Equal(t, 100, outcome.Provider.Score)
 }

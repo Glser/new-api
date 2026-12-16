@@ -100,7 +100,8 @@ func groupIqTargetsForPass(payload groupIQTaskPayload) ([]*model.GroupIQTarget, 
 		if err != nil {
 			return nil, err
 		}
-		return model.OneDueTargetPerGroup(targets)[:min(len(targets), groupIQMaxPerPass)], nil
+		selected := model.OneDueTargetPerGroup(targets)
+		return selected[:min(len(selected), groupIQMaxPerPass)], nil
 	}
 	var targets []*model.GroupIQTarget
 	err := model.DB.Where("enabled = ?", true).Order("id asc").Find(&targets).Error
@@ -197,6 +198,9 @@ func checkGroupIQTarget(ctx context.Context, target *model.GroupIQTarget, manual
 	}
 	if outcome.Provider != nil {
 		result := outcome.Provider
+		if run.Provider == model.GroupIQProviderManxue && run.Status == model.GroupIQRunStatusSucceeded && result.PelicanHTML != "" {
+			run.PelicanHTML = []byte(result.PelicanHTML)
+		}
 		run.ProviderRecordID = result.ProviderRecordID
 		run.ProviderReportID = result.ProviderReportID
 		run.ReportExpiresAt = result.ReportExpiresAt

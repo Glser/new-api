@@ -31,23 +31,23 @@ const (
 type manxueGroupIQProvider struct{}
 
 // groupIQManxueTest is one submitted test as the service answers both a
-// submit and a poll. Only what the board shows is read; the generated HTML
-// itself is left unread.
+// submit and a poll. Keep only the artwork, metrics and classification.
 type groupIQManxueTest struct {
-	ID       string `json:"id"`
-	Status   string `json:"status"`
-	Phase    string `json:"phase"`
-	Error    string `json:"error"`
-	Assess   *struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	Phase  string `json:"phase"`
+	Error  string `json:"error"`
+	Assess *struct {
 		// Quality is the classification: normal, degraded or unknown.
 		Quality string `json:"quality"`
 		Label   string `json:"label"`
 		Reason  string `json:"reason"`
 	} `json:"assessment"`
 	Result *struct {
-		DurationMs   int64 `json:"duration_ms"`
-		InputTokens  int   `json:"input_tokens"`
-		OutputTokens int   `json:"output_tokens"`
+		HTML         string `json:"html"`
+		DurationMs   int64  `json:"duration_ms"`
+		InputTokens  int    `json:"input_tokens"`
+		OutputTokens int    `json:"output_tokens"`
 	} `json:"result"`
 }
 
@@ -136,7 +136,12 @@ func (manxueGroupIQProvider) Poll(ctx context.Context, request GroupIQCheckReque
 			return nil, err
 		}
 		if test != nil {
-			return groupIQManxueResult(test), nil
+			result := groupIQManxueResult(test)
+			// Never archive an echoed detection credential with the artwork.
+			if key := strings.TrimPrefix(request.APIKey, "sk-"); key != "" && strings.Contains(result.PelicanHTML, key) {
+				result.PelicanHTML = ""
+			}
+			return result, nil
 		}
 		select {
 		case <-ctx.Done():
@@ -149,7 +154,8 @@ func (manxueGroupIQProvider) Poll(ctx context.Context, request GroupIQCheckReque
 // groupIQManxuePollOnce reads a test once. It returns nil while the service
 // is still working on it.
 func groupIQManxuePollOnce(ctx context.Context, url string) (*groupIQManxueTest, error) {
-	body, err := groupIQProviderDo(ctx, http.MethodGet, url, nil, nil)
+	// Allow for JSON escaping while keeping a separate limit on stored HTML.
+	body, err := groupIQProviderDoLimited(ctx, http.MethodGet, url, nil, nil, 4<<20)
 	if err != nil {
 		// A test can vanish when the service restarts; the doc says a 404
 		// names a test that no longer exists.
@@ -180,6 +186,9 @@ func groupIQManxueResult(test *groupIQManxueTest) *GroupIQCheckResult {
 	if test.Result != nil {
 		result.Tokens = test.Result.InputTokens + test.Result.OutputTokens
 		result.LatencyMs = test.Result.DurationMs
+		if test.Status == "succeeded" && len(test.Result.HTML) <= 1<<20 {
+			result.PelicanHTML = strings.TrimSpace(test.Result.HTML)
+		}
 	}
 	if test.Status != "succeeded" || test.Assess == nil {
 		// The service's own error text is kept: it names the upstream's

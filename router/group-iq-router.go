@@ -19,6 +19,7 @@ func registerGroupIQRoutes(apiRouter *gin.RouterGroup) {
 	{
 		boardRoute.GET("/board", controller.GetGroupIQBoard)
 		boardRoute.GET("/board/:id/runs", controller.GetGroupIQRuns)
+		boardRoute.GET("/board/:id/runs/:run_id/animation", middleware.DisableCache(), controller.GetGroupIQPelicanAnimation)
 	}
 
 	manageRoute := apiRouter.Group("/group-iq")

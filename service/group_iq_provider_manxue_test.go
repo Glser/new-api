@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -67,4 +68,17 @@ func TestGroupIQManxueRunningTestHasNoResult(t *testing.T) {
 		assert.NotEqual(t, "succeeded", test.Status)
 		assert.NotEqual(t, "failed", test.Status)
 	}
+}
+
+func TestGroupIQManxueArchivesOnlyBoundedSuccessfulArtwork(t *testing.T) {
+	test := groupIQManxueTestFrom(t, `{"status":"succeeded","assessment":{"quality":"unknown"},"result":{"html":" <svg/> "}}`)
+	assert.Equal(t, "<svg/>", groupIQManxueResult(test).PelicanHTML)
+	test.Status = "failed"
+	assert.Empty(t, groupIQManxueResult(test).PelicanHTML)
+	test.Status = "succeeded"
+	test.Assess.Quality = "normal"
+	test.Result.HTML = strings.Repeat("x", (1<<20)+1)
+	result := groupIQManxueResult(test)
+	assert.Empty(t, result.PelicanHTML)
+	assert.Equal(t, 100, result.Score)
 }
