@@ -98,6 +98,9 @@ func GetTopUpInfo(c *gin.Context) {
 	}
 
 	data := gin.H{
+		"referral_rebate":                  model.CurrentReferralRebate(),
+		"inviter_reward":                   common.QuotaForInviter,
+		"invitee_reward":                   common.QuotaForInvitee,
 		"enable_online_topup":              isEpayTopUpEnabled(),
 		"enable_stripe_topup":              isStripeTopUpEnabled(),
 		"enable_creem_topup":               isCreemTopUpEnabled(),
@@ -474,7 +477,7 @@ func EpayNotify(c *gin.Context) {
 		// 数据库行锁 + 事务内状态校验保证（多实例部署下同样安全）。
 		LockOrder(verifyInfo.ServiceTradeNo)
 		defer UnlockOrder(verifyInfo.ServiceTradeNo)
-		alreadyDone, err := model.RechargeEpay(verifyInfo.ServiceTradeNo, verifyInfo.Type, c.ClientIP())
+		alreadyDone, err := model.RechargeEpay(verifyInfo.ServiceTradeNo, verifyInfo.Type, c.ClientIP(), model.PaymentReceipt{Amount: verifyInfo.Money, Currency: "CNY"})
 		if err != nil {
 			switch {
 			case errors.Is(err, model.ErrTopUpNotFound):
@@ -600,6 +603,19 @@ func AdminCompleteTopUp(c *gin.Context) {
 	defer UnlockOrder(req.TradeNo)
 
 	if err := model.ManualCompleteTopUp(req.TradeNo, c.ClientIP()); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, nil)
+}
+
+func AdminReverseReferralRebate(c *gin.Context) {
+	var request AdminCompleteTopupRequest
+	if err := c.ShouldBindJSON(&request); err != nil || request.TradeNo == "" {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if err := model.ReverseReferralRebate(request.TradeNo, c.GetInt("id")); err != nil {
 		common.ApiError(c, err)
 		return
 	}

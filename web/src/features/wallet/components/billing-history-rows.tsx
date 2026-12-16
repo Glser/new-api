@@ -40,7 +40,7 @@ export function BillingHistoryRows(props: {
   completing: boolean
   columnCount: number
   keyword: string
-  onComplete: (tradeNo: string) => void
+  onComplete: (tradeNo: string, reverse: boolean) => void
 }) {
   const { t } = useTranslation()
 
@@ -126,18 +126,27 @@ export function BillingHistoryRows(props: {
         ) : null}
         {props.isAdmin ? (
           <TableCell className='px-3 text-center'>
-            {record.status === 'pending' ? (
+            {record.status === 'pending' ||
+            (record.status === 'success' &&
+              !!record.rebate_quota &&
+              !record.rebate_reversed) ? (
               <Button
                 size='sm'
                 variant='outline'
                 className='h-8'
                 disabled={props.completing}
-                onClick={() => props.onComplete(record.trade_no)}
+                onClick={() =>
+                  props.onComplete(record.trade_no, record.status === 'success')
+                }
               >
-                {t('Complete Order')}
+                {record.status === 'pending'
+                  ? t('Complete Order')
+                  : t('Reverse rebate')}
               </Button>
             ) : (
-              <span className='text-muted-foreground'>-</span>
+              <span className='text-muted-foreground'>
+                {record.rebate_reversed ? t('Rebate reversed') : '-'}
+              </span>
             )}
           </TableCell>
         ) : null}

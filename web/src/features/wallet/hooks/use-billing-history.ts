@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQueryClient } from '@tanstack/react-query'
 import i18next from 'i18next'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { toast } from 'sonner'
@@ -28,6 +29,7 @@ import {
   getUserBillingHistory,
   getAllBillingHistory,
   completeOrder,
+  reverseRebate,
   isApiSuccess,
 } from '../api'
 import type { TopupRecord } from '../types'
@@ -45,6 +47,7 @@ interface UseBillingHistoryOptions {
 
 export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
   const { initialPage = 1, initialPageSize = 10 } = options
+  const queryClient = useQueryClient()
   const isAdmin = useIsAdmin()
 
   const [records, setRecords] = useState<TopupRecord[]>([])
@@ -94,7 +97,7 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
    * Complete a pending order (admin only)
    */
   const handleCompleteOrder = useCallback(
-    async (tradeNo: string) => {
+    async (tradeNo: string, reverse = false) => {
       if (!isAdmin) {
         toast.error(i18next.t('Admin access required'))
         return false
@@ -102,24 +105,41 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
 
       setCompleting(true)
       try {
-        const response = await completeOrder({ trade_no: tradeNo })
+        const submit = reverse ? reverseRebate : completeOrder
+        const response = await submit({ trade_no: tradeNo })
         if (isApiSuccess(response)) {
-          toast.success(i18next.t('Order completed successfully'))
-          // Refresh the list
-          await fetchBillingHistory()
+          toast.success(
+            reverse
+              ? i18next.t('Rebate reversed')
+              : i18next.t('Order completed successfully')
+          )
+          await Promise.all([
+            fetchBillingHistory(),
+            queryClient.invalidateQueries({ queryKey: ['wallet', 'user'] }),
+          ])
           return true
         } else {
-          handleServerError(response, i18next.t('Failed to complete order'))
+          handleServerError(
+            response,
+            reverse
+              ? i18next.t('Failed to reverse rebate')
+              : i18next.t('Failed to complete order')
+          )
           return false
         }
       } catch (error) {
-        handleServerError(error, i18next.t('Failed to complete order'))
+        handleServerError(
+          error,
+          reverse
+            ? i18next.t('Failed to reverse rebate')
+            : i18next.t('Failed to complete order')
+        )
         return false
       } finally {
         setCompleting(false)
       }
     },
-    [isAdmin, fetchBillingHistory]
+    [isAdmin, fetchBillingHistory, queryClient]
   )
 
   /**

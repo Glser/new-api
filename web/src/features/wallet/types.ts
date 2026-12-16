@@ -119,7 +119,20 @@ export interface WaffoPayMethod {
 /**
  * Topup configuration information
  */
+export interface ReferralEntry {
+  id: number
+  invitee_id?: number
+  kind: 'first' | 'repeat' | 'signup' | 'transfer' | 'reversal'
+  quota: number
+  base_quota?: number
+  rate?: number
+  created_at: number
+}
+
 export interface TopupInfo {
+  referral_rebate?: { first: number; repeat: number; days: number }
+  inviter_reward?: number
+  invitee_reward?: number
   /** Whether online topup is enabled */
   enable_online_topup: boolean
   /** Whether Stripe topup is enabled */
@@ -253,6 +266,8 @@ export type TopupStatus = 'success' | 'pending' | 'expired'
  * Topup billing record
  */
 export interface TopupRecord {
+  rebate_quota?: number
+  rebate_reversed?: boolean
   /** Record ID */
   id: number
   /** User ID */

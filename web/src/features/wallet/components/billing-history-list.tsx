@@ -51,7 +51,10 @@ const PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const
 export function BillingHistoryList(props: BillingHistoryListProps) {
   const { t } = useTranslation()
   const billing = useBillingHistory()
-  const [confirmTradeNo, setConfirmTradeNo] = useState<string | null>(null)
+  const [action, setAction] = useState<{
+    tradeNo: string
+    reverse: boolean
+  } | null>(null)
   const refreshRef = useRef(billing.refresh)
   refreshRef.current = billing.refresh
   const totalPages = Math.max(1, Math.ceil(billing.total / billing.pageSize))
@@ -63,10 +66,13 @@ export function BillingHistoryList(props: BillingHistoryListProps) {
   }, [props.reloadKey])
 
   const handleConfirmComplete = async () => {
-    if (!confirmTradeNo) return
-    const success = await billing.handleCompleteOrder(confirmTradeNo)
+    if (!action) return
+    const success = await billing.handleCompleteOrder(
+      action.tradeNo,
+      action.reverse
+    )
     if (success) {
-      setConfirmTradeNo(null)
+      setAction(null)
     }
   }
 
@@ -160,7 +166,7 @@ export function BillingHistoryList(props: BillingHistoryListProps) {
               completing={billing.completing}
               columnCount={columnCount}
               keyword={billing.keyword}
-              onComplete={setConfirmTradeNo}
+              onComplete={(tradeNo, reverse) => setAction({ tradeNo, reverse })}
             />
           </TableBody>
         </Table>
@@ -207,14 +213,21 @@ export function BillingHistoryList(props: BillingHistoryListProps) {
       </section>
 
       <ConfirmDialog
-        open={confirmTradeNo != null}
+        open={action != null}
         onOpenChange={(open) => {
-          if (!open) setConfirmTradeNo(null)
+          if (!open) setAction(null)
         }}
-        title={t('Complete Order')}
-        desc={t(
-          'Are you sure you want to manually complete this order? The user will be credited with the corresponding quota.'
-        )}
+        title={action?.reverse ? t('Reverse rebate') : t('Complete Order')}
+        desc={
+          action?.reverse
+            ? t(
+                'Confirm a full refund of order {{order}} before reversing the referral reward. This does not issue a refund. This action cannot be undone.',
+                { order: action.tradeNo }
+              )
+            : t(
+                'Are you sure you want to manually complete this order? The user will be credited with the corresponding quota.'
+              )
+        }
         confirmText={billing.completing ? t('Processing...') : t('Confirm')}
         handleConfirm={() => {
           void handleConfirmComplete()

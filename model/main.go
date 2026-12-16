@@ -354,6 +354,7 @@ func migrateDB() error {
 		&Log{},
 		&Midjourney{},
 		&TopUp{},
+		&ReferralEntry{},
 		&QuotaData{},
 		&Task{},
 		&TaskPlugin{},

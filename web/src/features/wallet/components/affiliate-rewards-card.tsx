@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
@@ -24,9 +25,11 @@ import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { formatQuota } from '@/lib/format'
 
-import type { UserWalletData } from '../types'
+import type { UserWalletData, TopupInfo } from '../types'
+import { ReferralHistory } from './referral-history'
 
 interface AffiliateRewardsCardProps {
+  info?: TopupInfo | null
   user: UserWalletData | null
   affiliateLink: string
   onTransfer: () => void
@@ -36,6 +39,9 @@ interface AffiliateRewardsCardProps {
 
 export function AffiliateRewardsCard(props: AffiliateRewardsCardProps) {
   const { t } = useTranslation()
+  const [showHistory, setShowHistory] = useState(false)
+  const rules = props.info?.referral_rebate
+  const hasRebates = rules && (rules.first > 0 || rules.repeat > 0)
   const hasRewards = (props.user?.aff_quota ?? 0) > 0
   const complianceConfirmed = props.complianceConfirmed !== false
 
@@ -58,14 +64,57 @@ export function AffiliateRewardsCard(props: AffiliateRewardsCardProps) {
     <section className='bg-card overflow-hidden rounded-2xl border'>
       <div className='grid gap-3 px-3 py-3 sm:gap-4 sm:px-5 lg:grid-cols-[minmax(200px,1fr)_minmax(180px,0.65fr)_minmax(280px,1fr)] lg:items-center'>
         <div className='min-w-0'>
-          <h3 className='text-xs font-semibold @min-[48rem]/wallet:text-sm'>
-            {t('Referral Program')}
-          </h3>
-          <p className='text-muted-foreground mt-0.5 line-clamp-2 text-[11px] @min-[48rem]/wallet:text-xs'>
-            {t(
-              'Earn rewards when users join through your referral link. Transfer accumulated rewards to your balance anytime.'
+          <div className='flex items-center gap-3'>
+            <h3 className='text-xs font-semibold @min-[48rem]/wallet:text-sm'>
+              {t('Referral Program')}
+            </h3>
+            <Button
+              variant='link'
+              className='h-auto p-0 text-xs'
+              onClick={() => setShowHistory(true)}
+            >
+              {t('Reward history')}
+            </Button>
+          </div>
+          <div className='text-muted-foreground mt-1 space-y-1 text-xs leading-relaxed'>
+            {hasRebates && (
+              <p>
+                {t(
+                  'First top-up {{first}}% · Later top-ups {{repeat}}%',
+                  rules
+                )}{' '}
+                ·{' '}
+                {rules.days === 0
+                  ? t('Lifetime')
+                  : t('{{days}} days from sign-up', { days: rules.days })}
+              </p>
             )}
-          </p>
+            {complianceConfirmed && !!props.info?.inviter_reward && (
+              <p>
+                {t('Earn {{amount}} per sign-up', {
+                  amount: formatQuota(props.info.inviter_reward),
+                })}
+              </p>
+            )}
+            {complianceConfirmed && !!props.info?.invitee_reward && (
+              <p>
+                {t('New referrals receive {{amount}}', {
+                  amount: formatQuota(props.info.invitee_reward),
+                })}
+              </p>
+            )}
+            {!hasRebates &&
+              !props.info?.inviter_reward &&
+              !props.info?.invitee_reward && (
+                <p>{t('Share your link to invite new users.')}</p>
+              )}
+            {(props.user?.aff_quota ?? 0) < 0 && (
+              <p>
+                {t('Reversed rewards will be deducted from future earnings.')}
+              </p>
+            )}
+          </div>
+          {showHistory && <ReferralHistory onOpenChange={setShowHistory} />}
         </div>
 
         <div className='grid grid-cols-3 gap-1.5 text-center'>

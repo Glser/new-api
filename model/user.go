@@ -531,7 +531,9 @@ func GetSelfUserById(id int) (*User, error) {
 	err := DB.Model(&User{}).Select([]string{
 		"id", "username", "display_name", "role", "status", "email",
 		"github_id", "discord_id", "oidc_id", "wechat_id", "telegram_id",
-		"group", "quota", "used_quota", "request_count", "aff_code", "aff_count",
+		"group", "quota", "used_quota", "request_count", "aff_code",
+		// Include historical referrals registered while rewards were disabled.
+		"(SELECT COUNT(*) FROM users AS invited WHERE invited.inviter_id = users.id) AS aff_count",
 		"aff_quota", "aff_history", "inviter_id", "linux_do_id", "setting",
 		"stripe_customer", "auth_version",
 		"CASE WHEN password <> '' THEN 1 ELSE 0 END AS has_password",
@@ -569,19 +571,35 @@ func HardDeleteUserById(id int) (int64, error) {
 	return user.HardDelete()
 }
 
-func inviteUser(inviterId int) error {
-	result := DB.Model(&User{}).Where("id = ?", inviterId).Updates(map[string]any{
-		"aff_count":   gorm.Expr("aff_count + ?", 1),
-		"aff_quota":   gorm.Expr("aff_quota + ?", common.QuotaForInviter),
-		"aff_history": gorm.Expr("aff_history + ?", common.QuotaForInviter),
-	})
-	if result.Error != nil {
+func (user *User) createWithReferral(tx *gorm.DB, inviterID int) error {
+	user.InviterId = inviterID
+	bonus := 0
+	if inviterID > 0 && operation_setting.IsPaymentComplianceConfirmed() {
+		bonus = common.QuotaForInviter
+		if common.QuotaForInvitee > 0 {
+			if user.Quota > common.MaxWalletQuota-common.QuotaForInvitee {
+				return ErrWalletQuotaLimitExceeded
+			}
+			user.Quota += common.QuotaForInvitee
+		}
+	}
+	if err := tx.Create(user).Error; err != nil {
+		return err
+	}
+	if inviterID <= 0 || inviterID == user.Id {
+		return nil
+	}
+	changes := map[string]any{"aff_count": gorm.Expr("aff_count + 1")}
+	if bonus > 0 {
+		changes["aff_quota"] = gorm.Expr("aff_quota + ?", bonus)
+		changes["aff_history"] = gorm.Expr("aff_history + ?", bonus)
+	}
+	result := tx.Model(&User{}).Where("id = ?", inviterID).Updates(changes)
+	if result.Error != nil || result.RowsAffected == 0 || bonus <= 0 {
 		return result.Error
 	}
-	if result.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
+	key := fmt.Sprintf("signup:%d", user.Id)
+	return tx.Create(&ReferralEntry{UserID: inviterID, InviteeID: user.Id, Kind: "signup", Quota: bonus, EventKey: &key}).Error
 }
 
 func (user *User) TransferAffQuotaToQuota(quota int) error {
@@ -608,17 +626,22 @@ func (user *User) TransferAffQuotaToQuota(quota int) error {
 		return common.NewMessage("Invitation quota is insufficient!")
 	}
 
-	// 更新用户额度
+	if user.Quota > common.MaxWalletQuota-quota {
+		return ErrWalletQuotaLimitExceeded
+	}
 	user.AffQuota -= quota
 	user.Quota += quota
-
-	// 保存用户状态
-	if err := tx.Save(user).Error; err != nil {
+	if err := tx.Model(user).Select("aff_quota", "quota").Updates(user).Error; err != nil {
 		return err
 	}
-
-	// 提交事务
-	return tx.Commit().Error
+	if err := tx.Create(&ReferralEntry{UserID: user.Id, Kind: "transfer", Quota: -quota}).Error; err != nil {
+		return err
+	}
+	if err := tx.Commit().Error; err != nil {
+		return err
+	}
+	syncCreditUserQuotaCache(user.Id, quota, "referral transfer")
+	return nil
 }
 
 func (user *User) prepareForInsert(tx *gorm.DB) error {
@@ -688,7 +711,7 @@ func (user *User) Insert(inviterId int) error {
 				user.SetSetting(defaultSetting)
 			}
 
-			return tx.Create(user).Error
+			return user.createWithReferral(tx, inviterId)
 		})
 	}); err != nil {
 		return err
@@ -719,13 +742,10 @@ func (user *User) finishInsert(inviterId int) {
 	}
 	if inviterId != 0 && operation_setting.IsPaymentComplianceConfirmed() {
 		if common.QuotaForInvitee > 0 {
-			_ = IncreaseUserQuota(user.Id, common.QuotaForInvitee, true)
 			RecordLog(user.Id, LogTypeSystem, common.NewMessage("Invitation code bonus {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaForInvitee)}))
 		}
 		if common.QuotaForInviter > 0 {
-			//_ = IncreaseUserQuota(inviterId, common.QuotaForInviter)
 			RecordLog(inviterId, LogTypeSystem, common.NewMessage("Bonus for inviting a user {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaForInviter)}))
-			_ = inviteUser(inviterId)
 		}
 	}
 }
@@ -751,7 +771,7 @@ func (user *User) InsertWithTx(tx *gorm.DB, inviterId int) error {
 			user.SetSetting(defaultSetting)
 		}
 
-		return tx.Create(user).Error
+		return user.createWithReferral(tx, inviterId)
 	})
 }
 
@@ -776,12 +796,10 @@ func (user *User) FinalizeOAuthUserCreation(inviterId int) {
 	}
 	if inviterId != 0 && operation_setting.IsPaymentComplianceConfirmed() {
 		if common.QuotaForInvitee > 0 {
-			_ = IncreaseUserQuota(user.Id, common.QuotaForInvitee, true)
 			RecordLog(user.Id, LogTypeSystem, common.NewMessage("Invitation code bonus {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaForInvitee)}))
 		}
 		if common.QuotaForInviter > 0 {
 			RecordLog(inviterId, LogTypeSystem, common.NewMessage("Bonus for inviting a user {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaForInviter)}))
-			_ = inviteUser(inviterId)
 		}
 	}
 }

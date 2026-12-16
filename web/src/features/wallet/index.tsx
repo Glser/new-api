@@ -152,13 +152,17 @@ export function Wallet(props: WalletProps) {
   // Handle preset selection
   const handleSelectPreset = (preset: PresetAmount) => {
     setTopupAmount(preset.value)
-    if (selectedPaymentMethod) void calculatePaymentAmount(preset.value, selectedPaymentMethod.type)
+    if (selectedPaymentMethod) {
+      void calculatePaymentAmount(preset.value, selectedPaymentMethod.type)
+    }
   }
 
   // Handle topup amount change
   const handleTopupAmountChange = (amount: number) => {
     setTopupAmount(amount)
-    if (selectedPaymentMethod) void calculatePaymentAmount(amount, selectedPaymentMethod.type)
+    if (selectedPaymentMethod) {
+      void calculatePaymentAmount(amount, selectedPaymentMethod.type)
+    }
   }
 
   const handlePaymentMethodSelect = (method: PaymentMethod) => {
@@ -289,6 +293,7 @@ export function Wallet(props: WalletProps) {
             <AffiliateRewardsCard
               user={user}
               affiliateLink={affiliateLink}
+              info={topupInfo}
               onTransfer={() => setTransferDialogOpen(true)}
               complianceConfirmed={
                 topupInfo?.payment_compliance_confirmed !== false

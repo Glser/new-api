@@ -17,8 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type {
+  ReferralEntry,
   RedemptionRequest,
   PaymentRequest,
   AmountRequest,
@@ -244,5 +246,19 @@ export async function completeOrder(
   request: CompleteOrderRequest
 ): Promise<ApiResponse> {
   const res = await api.post('/api/user/topup/complete', request)
+  return res.data
+}
+
+export async function getReferralHistory(page: number) {
+  const res = await api.get<
+    ApiResponse<{ items: ReferralEntry[]; total: number }>
+  >(`/api/user/aff/history?p=${page}&page_size=10`)
+  return requireServerSuccess(res.data).data
+}
+
+export async function reverseRebate(
+  request: CompleteOrderRequest
+): Promise<ApiResponse> {
+  const res = await api.post('/api/user/topup/reverse-rebate', request)
   return res.data
 }

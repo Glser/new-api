@@ -293,6 +293,7 @@ export type ModelSettings = {
 export type BillingSettings = {
   QuotaForNewUser: number
   PreConsumedQuota: number
+  ReferralRebate: string
   QuotaForInviter: number
   QuotaForInvitee: number
   TopUpLink: string

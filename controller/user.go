@@ -1473,3 +1473,12 @@ func UpdateUserSetting(c *gin.Context) {
 
 	common.ApiSuccessT(c, "Settings updated", nil)
 }
+
+func GetReferralHistory(c *gin.Context) {
+	page := common.GetPageQuery(c)
+	if err := model.ListReferralEntries(c.GetInt("id"), page); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, page)
+}

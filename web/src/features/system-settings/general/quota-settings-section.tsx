@@ -37,6 +37,7 @@ import { Switch } from '@/components/ui/switch'
 import { formatQuota } from '@/lib/format'
 import { isValidHttpUrlList } from '@/lib/http-url-list'
 
+import { rebateSchema } from '../billing/referral-rebate'
 import { FormDirtyIndicator } from '../components/form-dirty-indicator'
 import { FormNavigationGuard } from '../components/form-navigation-guard'
 import {
@@ -52,6 +53,7 @@ import { useSettingsForm } from '../hooks/use-settings-form'
 import { useUpdateOption } from '../hooks/use-update-option'
 
 const quotaSchema = z.object({
+  rebate: rebateSchema,
   QuotaForNewUser: z.coerce.number().min(0),
   PreConsumedQuota: z.coerce.number().min(0),
   QuotaForInviter: z.coerce.number().min(0),
@@ -97,8 +99,17 @@ export function QuotaSettingsSection({
         QuotaFormValues
       >,
       defaultValues,
-      onSubmit: async (_data, changedFields) => {
+      onSubmit: async (data, changedFields) => {
+        if (
+          Object.keys(changedFields).some((key) => key.startsWith('rebate.'))
+        ) {
+          await updateOption.mutateAsync({
+            key: 'ReferralRebate',
+            value: JSON.stringify(data.rebate),
+          })
+        }
         for (const [key, value] of Object.entries(changedFields)) {
+          if (key.startsWith('rebate.')) continue
           await updateOption.mutateAsync({
             key,
             value: value as string | number | boolean,
@@ -237,6 +248,57 @@ export function QuotaSettingsSection({
               )}
             />
 
+            <SettingsFormGridItem span='full'>
+              <div className='bg-muted/25 space-y-3 rounded-xl border p-4'>
+                <div>
+                  <h4 className='text-sm font-semibold'>
+                    {t('Top-up rebates')}
+                  </h4>
+                  <p className='text-muted-foreground mt-1 text-xs leading-relaxed'>
+                    {t(
+                      'Only direct referrals qualify. Rates apply to the amount paid for wallet top-ups. Set a rate to 0 to disable it.'
+                    )}
+                  </p>
+                </div>
+                <div className='grid gap-3 sm:grid-cols-3'>
+                  {(
+                    [
+                      ['rebate.first', t('First top-up (%)')],
+                      ['rebate.repeat', t('Later top-ups (%)')],
+                      ['rebate.days', t('Validity (days)')],
+                    ] as const
+                  ).map(([name, label]) => (
+                    <FormField
+                      key={name}
+                      control={form.control}
+                      name={name}
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>{label}</FormLabel>
+                          <FormControl>
+                            <Input
+                              {...field}
+                              type='number'
+                              min={0}
+                              max={name === 'rebate.days' ? 36500 : 100}
+                              step={name === 'rebate.days' ? 1 : 0.01}
+                              onChange={handleNumberChange(field.onChange)}
+                              disabled={!complianceConfirmed}
+                            />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  ))}
+                </div>
+                <p className='text-muted-foreground text-xs leading-relaxed'>
+                  {t(
+                    'Starts at sign-up. Use 0 days for lifetime rebates. Past top-ups count toward first-payment eligibility but earn no retroactive rewards.'
+                  )}
+                </p>
+              </div>
+            </SettingsFormGridItem>
             <SettingsFormGridItem span='full'>
               <FormField
                 control={form.control}

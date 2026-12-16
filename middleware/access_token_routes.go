@@ -81,6 +81,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/user/passkey/verify/finish":         accessTokenAnyRule,
 	"DELETE /api/user/passkey":                     accessTokenScopeRule("account_security:write"),
 	"GET /api/user/aff":                            accessTokenScopeRule("wallet:read"),
+	"GET /api/user/aff/history":                    accessTokenScopeRule("wallet:read"),
 	"GET /api/user/topup/info":                     accessTokenScopeRule("wallet:read"),
 	"GET /api/user/topup/self":                     accessTokenScopeRule("wallet:read"),
 	"POST /api/user/topup":                         accessTokenScopeRule("wallet:write"),
@@ -109,6 +110,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/user/":                                   accessTokenScopeRule("user:read"),
 	"GET /api/user/topup":                              accessTokenScopeRule("billing:read"),
 	"POST /api/user/topup/complete":                    accessTokenScopeRule("billing:write"),
+	"POST /api/user/topup/reverse-rebate":              accessTokenScopeRule("billing:write"),
 	"GET /api/user/search":                             accessTokenScopeRule("user:read"),
 	"GET /api/user/:id/oauth/bindings":                 accessTokenScopeRule("user:read"),
 	"DELETE /api/user/:id/oauth/bindings/:provider_id": accessTokenScopeRule("user:write"),
@@ -267,8 +269,9 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 
 	// router/group-iq-router.go: the board is readable by every signed-in user
 	// and narrows itself to the groups that user may use.
-	"GET /api/group-iq/board":          accessTokenScopeRule("profile:read"),
-	"GET /api/group-iq/board/:id/runs": accessTokenScopeRule("profile:read"),
+	"GET /api/group-iq/board":                            accessTokenScopeRule("profile:read"),
+	"GET /api/group-iq/board/:id/runs":                   accessTokenScopeRule("profile:read"),
+	"GET /api/group-iq/board/:id/runs/:run_id/animation": accessTokenScopeRule("profile:read"),
 
 	// router/api-router.go: /api/mj, /api/task
 	"GET /api/mj/self":                 accessTokenScopeRule("usage:read"),
