@@ -3,10 +3,13 @@ package model_setting
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/config"
 )
+
+const GeminiAntiTruncationGroupsOption = "gemini.anti_truncation_groups"
 
 const defaultGeminiSafetySetting = "OFF"
 
@@ -21,6 +24,7 @@ var validGeminiSafetySettings = map[string]struct{}{
 
 // GeminiSettings defines Gemini model configuration. 注意bool要以enabled结尾才可以生效编辑
 type GeminiSettings struct {
+	AntiTruncationGroups                  []string          `json:"anti_truncation_groups"`
 	SafetySettings                        map[string]string `json:"safety_settings"`
 	VersionSettings                       map[string]string `json:"version_settings"`
 	SupportedImagineModels                []string          `json:"supported_imagine_models"`
@@ -32,6 +36,7 @@ type GeminiSettings struct {
 
 // 默认配置
 var defaultGeminiSettings = GeminiSettings{
+	AntiTruncationGroups: []string{},
 	SafetySettings: map[string]string{
 		"default": defaultGeminiSafetySetting,
 	},
@@ -65,6 +70,29 @@ func init() {
 // GetGeminiSettings 获取Gemini配置
 func GetGeminiSettings() *GeminiSettings {
 	return &geminiSettings
+}
+
+// Match the resolved route, not the user's membership or the literal auto group.
+func GeminiAntiTruncationEnabled(group string) bool {
+	if group == "" || group == "auto" {
+		return false
+	}
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	return slices.Contains(geminiSettings.AntiTruncationGroups, group)
+}
+
+func ValidateGeminiAntiTruncationGroups(value string) error {
+	var groups []string
+	if err := common.UnmarshalJsonStr(value, &groups); err != nil || groups == nil {
+		return fmt.Errorf("gemini.anti_truncation_groups must be a JSON array of group names")
+	}
+	for _, name := range groups {
+		if strings.TrimSpace(name) == "" || name == "auto" || strings.Contains(name, ",") {
+			return fmt.Errorf("invalid Gemini anti-truncation group %q", name)
+		}
+	}
+	return nil
 }
 
 // GetGeminiSafetySetting 获取安全设置

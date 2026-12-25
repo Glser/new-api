@@ -81,7 +81,20 @@ type TokenCountMeta struct {
 	estimatePromptTokens int
 }
 
+// GeminiRecoveryInfo holds diagnostics only. Never record user text or opaque continuation tokens.
+type GeminiRecoveryInfo struct {
+	FinishReason string `json:"finish_reason,omitempty"`
+	FirstTextMS  int64  `json:"first_text_ms,omitempty"`
+	LocalStop    bool   `json:"local_stop,omitempty"`
+	Trigger      string `json:"trigger,omitempty"`
+	Action       string `json:"action,omitempty"`
+	Result       string `json:"result,omitempty"`
+	ExtraInput   int    `json:"extra_input,omitempty"`
+	ExtraOutput  int    `json:"extra_output,omitempty"`
+}
+
 type RelayInfo struct {
+	GeminiRecovery    *GeminiRecoveryInfo
 	TokenId           int
 	TokenKey          string
 	TokenGroup        string
@@ -282,6 +295,7 @@ func (info *RelayInfo) RequestedImageCount() int {
 
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.ResponseModel = nil
+	info.GeminiRecovery = nil
 	info.FinalRequestRelayFormat = ""
 	info.RequestConversionChain = nil
 	info.InitRequestConversionChain()

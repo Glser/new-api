@@ -24,6 +24,7 @@ import { toast } from 'sonner'
 import * as z from 'zod'
 
 import { JsonCodeEditor } from '@/components/json-code-editor'
+import { MultiSelect } from '@/components/multi-select'
 import {
   Form,
   FormControl,
@@ -45,6 +46,7 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
+import { safeJsonParse } from '../utils/json-parser'
 import {
   formatJsonForTextarea,
   normalizeJsonString,
@@ -53,6 +55,7 @@ import {
 
 const schema = z.object({
   gemini: z.object({
+    anti_truncation_groups: z.array(z.string().min(1)),
     safety_settings: z.string().superRefine((value, ctx) => {
       const result = validateJsonString(value)
       if (!result.valid) {
@@ -99,6 +102,7 @@ type GeminiSettingsFormValues = z.output<typeof schema>
 type GeminiSettingsFormInput = z.input<typeof schema>
 
 type FlatGeminiSettings = {
+  'gemini.anti_truncation_groups': string
   'gemini.safety_settings': string
   'gemini.version_settings': string
   'gemini.supported_imagine_models': string
@@ -109,13 +113,28 @@ type FlatGeminiSettings = {
 }
 
 type GeminiSettingsCardProps = {
+  groupRatio: string
   defaultValues: GeminiSettingsFormInput
 }
 
-export function GeminiSettingsCard({ defaultValues }: GeminiSettingsCardProps) {
+export function GeminiSettingsCard({
+  defaultValues,
+  groupRatio,
+}: GeminiSettingsCardProps) {
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
+  const groupOptions = useMemo(() => {
+    const ratios = safeJsonParse<Record<string, number>>(groupRatio, {
+      fallback: {},
+    })
+    return Object.keys(ratios)
+      .filter((name) => name !== 'auto')
+      .map((name) => ({ label: name, value: name }))
+  }, [groupRatio])
   const normalizedDefaultsRef = useRef<FlatGeminiSettings>({
+    'gemini.anti_truncation_groups': JSON.stringify(
+      defaultValues.gemini.anti_truncation_groups
+    ),
     'gemini.safety_settings': normalizeJsonString(
       defaultValues.gemini.safety_settings
     ),
@@ -140,6 +159,7 @@ export function GeminiSettingsCard({ defaultValues }: GeminiSettingsCardProps) {
     values: GeminiSettingsFormInput
   ): GeminiSettingsFormInput => ({
     gemini: {
+      anti_truncation_groups: values.gemini.anti_truncation_groups,
       safety_settings: formatJsonForTextarea(values.gemini.safety_settings),
       version_settings: formatJsonForTextarea(values.gemini.version_settings),
       supported_imagine_models: formatJsonForTextarea(
@@ -166,6 +186,9 @@ export function GeminiSettingsCard({ defaultValues }: GeminiSettingsCardProps) {
 
   useEffect(() => {
     normalizedDefaultsRef.current = {
+      'gemini.anti_truncation_groups': JSON.stringify(
+        defaultValues.gemini.anti_truncation_groups
+      ),
       'gemini.safety_settings': normalizeJsonString(
         defaultValues.gemini.safety_settings
       ),
@@ -193,6 +216,9 @@ export function GeminiSettingsCard({ defaultValues }: GeminiSettingsCardProps) {
 
   const onSubmit = async (values: GeminiSettingsFormValues) => {
     const normalized: FlatGeminiSettings = {
+      'gemini.anti_truncation_groups': JSON.stringify(
+        values.gemini.anti_truncation_groups
+      ),
       'gemini.safety_settings': normalizeJsonString(
         values.gemini.safety_settings
       ),
@@ -241,6 +267,30 @@ export function GeminiSettingsCard({ defaultValues }: GeminiSettingsCardProps) {
             onSave={form.handleSubmit(onSubmit)}
             isSaving={updateOption.isPending}
           />
+          <FormField
+            control={form.control}
+            name='gemini.anti_truncation_groups'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Anti-truncation groups')}</FormLabel>
+                <FormControl>
+                  <MultiSelect
+                    options={groupOptions}
+                    selected={field.value}
+                    onChange={field.onChange}
+                    placeholder={t('Disabled when no groups are selected')}
+                  />
+                </FormControl>
+                <FormDescription>
+                  {t(
+                    'Enforce stop sequences for Gemini text replies. An empty or interrupted reply may trigger one extra request, billed by actual usage.'
+                  )}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+
           <FormField
             control={form.control}
             name='gemini.safety_settings'

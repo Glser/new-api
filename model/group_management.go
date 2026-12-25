@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"gorm.io/gorm"
 )
@@ -42,6 +43,7 @@ func DeleteManagedGroup(name, replacement string) (GroupDeleteResult, error) {
 		"UserUsableGroups": setting.UserUsableGroups2JSONString(),
 		"GroupGroupRatio":  ratio_setting.GroupGroupRatio2JSONString(),
 		"AutoGroups":       setting.AutoGroups2JsonString(),
+		model_setting.GeminiAntiTruncationGroupsOption:   "[]",
 		"group_ratio_setting.group_special_usable_group": ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup.MarshalJSONString(),
 	}
 	err := DB.Transaction(func(tx *gorm.DB) error {
@@ -62,10 +64,11 @@ func DeleteManagedGroup(name, replacement string) (GroupDeleteResult, error) {
 		var usable map[string]string
 		var overrides map[string]map[string]float64
 		var special map[string]map[string]string
-		var auto []string
+		var auto, geminiRecovery []string
 		for key, target := range map[string]any{
 			"GroupRatio": &ratios, "TopupGroupRatio": &topup,
 			"UserUsableGroups": &usable, "GroupGroupRatio": &overrides,
+			model_setting.GeminiAntiTruncationGroupsOption: &geminiRecovery,
 			"AutoGroups": &auto, "group_ratio_setting.group_special_usable_group": &special,
 		} {
 			if err := json.Unmarshal([]byte(values[key]), target); err != nil {
@@ -131,6 +134,7 @@ func DeleteManagedGroup(name, replacement string) (GroupDeleteResult, error) {
 		for key, value := range map[string]any{
 			"GroupRatio": ratios, "TopupGroupRatio": topup, "UserUsableGroups": usable,
 			"GroupGroupRatio": overrides, "AutoGroups": auto,
+			model_setting.GeminiAntiTruncationGroupsOption:   slices.DeleteFunc(geminiRecovery, func(group string) bool { return group == name }),
 			"group_ratio_setting.group_special_usable_group": special,
 		} {
 			encoded, err := json.Marshal(value)
@@ -182,12 +186,13 @@ func RenameManagedGroup(oldName, newName string) error {
 	defer groupMutationMu.Unlock()
 
 	values := map[string]string{
-		"GroupRatio":                 ratio_setting.GroupRatio2JSONString(),
-		"TopupGroupRatio":            common.TopupGroupRatio2JSONString(),
-		"UserUsableGroups":           setting.UserUsableGroups2JSONString(),
-		"GroupGroupRatio":            ratio_setting.GroupGroupRatio2JSONString(),
-		"AutoGroups":                 setting.AutoGroups2JsonString(),
-		"ModelRequestRateLimitGroup": setting.ModelRequestRateLimitGroup2JSONString(),
+		"GroupRatio":       ratio_setting.GroupRatio2JSONString(),
+		"TopupGroupRatio":  common.TopupGroupRatio2JSONString(),
+		"UserUsableGroups": setting.UserUsableGroups2JSONString(),
+		"GroupGroupRatio":  ratio_setting.GroupGroupRatio2JSONString(),
+		"AutoGroups":       setting.AutoGroups2JsonString(),
+		model_setting.GeminiAntiTruncationGroupsOption:   "[]",
+		"ModelRequestRateLimitGroup":                     setting.ModelRequestRateLimitGroup2JSONString(),
 		"group_ratio_setting.group_special_usable_group": ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup.MarshalJSONString(),
 	}
 	var userIds []int

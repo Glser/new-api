@@ -97,3 +97,18 @@ func TestValidateGeminiSafetySettings(t *testing.T) {
 		assert.Error(t, ValidateGeminiSafetySettings(value), value)
 	}
 }
+
+func TestGeminiAntiTruncationGroups(t *testing.T) {
+	old := geminiSettings.AntiTruncationGroups
+	t.Cleanup(func() { geminiSettings.AntiTruncationGroups = old })
+	require.Empty(t, defaultGeminiSettings.AntiTruncationGroups)
+	for _, in := range []string{`null`, `[""]`, `["auto"]`, `["a,b"]`, `[1]`, `bad`} {
+		require.Error(t, ValidateGeminiAntiTruncationGroups(in))
+	}
+	require.NoError(t, ValidateGeminiAntiTruncationGroups(`[]`))
+	require.NoError(t, ValidateGeminiAntiTruncationGroups(`["Gemini【角色扮演】"]`))
+	geminiSettings.AntiTruncationGroups = []string{"Gemini【角色扮演】"}
+	require.True(t, GeminiAntiTruncationEnabled("Gemini【角色扮演】"))
+	require.False(t, GeminiAntiTruncationEnabled("gemini【角色扮演】"))
+	require.False(t, GeminiAntiTruncationEnabled("auto"))
+}

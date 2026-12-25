@@ -32,6 +32,7 @@ const defaultModelSettings: ModelsPageSettings = {
   'general_setting.ping_interval_enabled': false,
   'general_setting.ping_interval_seconds': 60,
   'general_setting.model_square_usd_price_prefixes': '[]',
+  'gemini.anti_truncation_groups': '[]',
   'gemini.safety_settings': '',
   'gemini.version_settings': '',
   'gemini.supported_imagine_models': '',

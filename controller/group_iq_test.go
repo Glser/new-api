@@ -23,6 +23,7 @@ import (
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
@@ -827,7 +828,11 @@ func TestGroupRenameAndDeleteCarryDetectionTargets(t *testing.T) {
 	require.NoError(t, db.Create(target).Error)
 	require.NoError(t, db.Create(&model.GroupIQRun{TargetId: target.Id, Group: "vip", ModelName: "m", ProviderModelID: "m", Effort: "high", Status: model.GroupIQRunStatusSucceeded, Trigger: "manual", Planned: 1, OK: 1}).Error)
 
+	originalRecovery := model_setting.GetGeminiSettings().AntiTruncationGroups
+	t.Cleanup(func() { model_setting.GetGeminiSettings().AntiTruncationGroups = originalRecovery })
+	require.NoError(t, model.UpdateOption(model_setting.GeminiAntiTruncationGroupsOption, `["vip","svip"]`))
 	require.NoError(t, model.RenameManagedGroup("vip", "premium"))
+	assert.Equal(t, []string{"premium", "svip"}, model_setting.GetGeminiSettings().AntiTruncationGroups)
 	var renamed model.GroupIQTarget
 	require.NoError(t, db.First(&renamed, target.Id).Error)
 	assert.Equal(t, "premium", renamed.Group)
@@ -837,6 +842,7 @@ func TestGroupRenameAndDeleteCarryDetectionTargets(t *testing.T) {
 
 	_, err := model.DeleteManagedGroup("premium", "")
 	require.NoError(t, err)
+	assert.Equal(t, []string{"svip"}, model_setting.GetGeminiSettings().AntiTruncationGroups)
 	var targets, runs int64
 	require.NoError(t, db.Model(&model.GroupIQTarget{}).Where(&model.GroupIQTarget{Group: "premium"}).Count(&targets).Error)
 	require.NoError(t, db.Model(&model.GroupIQRun{}).Where(&model.GroupIQRun{Group: "premium"}).Count(&runs).Error)

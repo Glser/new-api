@@ -287,6 +287,11 @@ func UpdateOption(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
+	case model_setting.GeminiAntiTruncationGroupsOption:
+		if err = model_setting.ValidateGeminiAntiTruncationGroups(option.Value.(string)); err != nil {
+			common.ApiError(c, err)
+			return
+		}
 	case "gemini.safety_settings":
 		err = model_setting.ValidateGeminiSafetySettings(option.Value.(string))
 		if err != nil {

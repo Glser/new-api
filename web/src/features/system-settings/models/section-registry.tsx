@@ -118,8 +118,13 @@ const MODELS_SECTIONS = [
         />
         <SettingsStackRow>
           <GeminiSettingsCard
+            groupRatio={settings.GroupRatio}
             defaultValues={{
               gemini: {
+                anti_truncation_groups: safeJsonParse<string[]>(
+                  settings['gemini.anti_truncation_groups'],
+                  { fallback: [] }
+                ),
                 safety_settings: settings['gemini.safety_settings'],
                 version_settings: settings['gemini.version_settings'],
                 supported_imagine_models:

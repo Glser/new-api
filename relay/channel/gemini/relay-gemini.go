@@ -1,6 +1,7 @@
 package gemini
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/sjson"
 )
 
 func buildUsageFromGeminiMetadata(metadata *dto.GeminiUsageMetadata, fallbackPromptTokens int) dto.Usage {
@@ -201,7 +203,8 @@ func handleFinalStream(c *gin.Context, info *relaycommon.RelayInfo, resp *dto.Ch
 	return nil
 }
 
-func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, callback func(data string, geminiResponse *dto.GeminiChatResponse) bool) (*dto.Usage, *types.NewAPIError) {
+func scanGeminiStream(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, callback geminiEmit, recovery *recoveryStream) (*dto.Usage, *types.NewAPIError) {
+	receivedBefore := info.ReceivedResponseCount
 	var usage = &dto.Usage{}
 	var imageCount int
 	var hasBillableUsageMetadata bool
@@ -231,7 +234,9 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION":
 				info.PerformanceBusinessRejection = true
 			}
-			info.StreamStatus.MarkCompleted()
+			if recovery == nil {
+				info.StreamStatus.MarkCompleted()
+			}
 		}
 
 		// Commit on every frame so a client abort keeps the queries seen so far.
@@ -257,7 +262,13 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			hasBillableUsageMetadata = true
 		}
 
-		if !callback(data, &geminiResponse) {
+		if recovery != nil {
+			if !recovery.frame(data, &geminiResponse, sr) {
+				recovery.writeFailed = true
+				info.StreamStatus.MarkCancelled()
+				sr.Stop(nil)
+			}
+		} else if !callback(data, &geminiResponse) {
 			if isGeminiDownstreamStop(c, info) {
 				sr.Stop(nil)
 				return
@@ -269,7 +280,7 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	info.StreamStatus.RequireTerminal()
 
 	if !hasBillableUsageMetadata {
-		if info.ReceivedResponseCount > 0 {
+		if info.ReceivedResponseCount > receivedBefore {
 			usage = service.ResponseText2Usage(c, responseText.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
 		} else {
 			usage = &dto.Usage{}
@@ -367,6 +378,9 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 				err := handleStream(c, info, emptyResponse)
 				if err != nil {
 					logger.LogError(c, err.Error())
+					if info.GeminiRecovery != nil {
+						return false
+					}
 				}
 
 				response.ClearToolCalls()
@@ -377,6 +391,9 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 				err := handleStream(c, info, emptyResponse)
 				if err != nil {
 					logger.LogError(c, err.Error())
+					if info.GeminiRecovery != nil {
+						return false
+					}
 				}
 			}
 		}
@@ -384,10 +401,15 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 		err := handleStream(c, info, response)
 		if err != nil {
 			logger.LogError(c, err.Error())
+			if info.GeminiRecovery != nil {
+				return false
+			}
 		}
 		if isStop {
 			if info.RelayFormat != types.RelayFormatClaude {
-				_ = handleStream(c, info, helper.GenerateStopResponse(id, createAt, info.UpstreamModelName, finishReason))
+				if err := handleStream(c, info, helper.GenerateStopResponse(id, createAt, info.UpstreamModelName, finishReason)); err != nil && info.GeminiRecovery != nil {
+					return false
+				}
 			}
 		}
 		return true
@@ -397,6 +419,9 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 		return usage, err
 	}
 
+	if info.GeminiRecovery != nil && (info.StreamStatus.ResponseFailed() || isGeminiDownstreamStop(c, info) || info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeCancelled)) {
+		return usage, nil
+	}
 	response := helper.GenerateFinalUsageResponse(id, createAt, info.UpstreamModelName, *usage)
 	if info.RelayFormat == types.RelayFormatClaude && info.ClaudeConvertInfo != nil && !info.ClaudeConvertInfo.Done {
 		response = helper.GenerateStopResponse(id, createAt, info.UpstreamModelName, finishReason)
@@ -409,26 +434,65 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	return usage, nil
 }
 
-func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
-	responseBody, err := io.ReadAll(resp.Body)
+// Decode once for the common case. Both non-streaming endpoints need to
+// measure the original (unclipped) response before applying local stops.
+func readGeminiReply(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) ([]byte, *dto.GeminiChatResponse, *dto.Usage, error) {
+	defer service.CloseResponseBodyGracefully(resp)
+	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+		return nil, nil, nil, err
 	}
-	service.CloseResponseBodyGracefully(resp)
-	logger.LogDebug(c, "Gemini response body: %s", responseBody)
-	var geminiResponse dto.GeminiChatResponse
-	err = common.Unmarshal(responseBody, &geminiResponse)
-	if err != nil {
-		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+	guard := newTextRecovery(info, resp)
+	if guard == nil {
+		logger.LogDebug(c, "Gemini response body: %s", body)
+	} else if len(bytes.TrimSpace(body)) == 0 {
+		body = []byte(`{}`)
 	}
-	info.ObserveResponseModel(ojson.GetBytes(responseBody, "modelVersion").Str)
+	reply := &dto.GeminiChatResponse{}
+	if err = common.Unmarshal(body, reply); err != nil {
+		return nil, nil, nil, err
+	}
+	usage := buildUsageFromGeminiResponse(c, info, reply)
+	if guard != nil {
+		adjusted, combined := guard.adjustJSON(c, body, reply, &usage)
+		if combined != nil {
+			usage = *combined
+			body = adjusted
+			if err = common.Unmarshal(body, reply); err != nil {
+				return nil, nil, nil, err
+			}
+			if info.RelayFormat == types.RelayFormatGemini && usage.BillingUsage != nil && usage.BillingUsage.GeminiUsageMetadata != nil {
+				body, err = sjson.SetBytes(body, "usageMetadata", usage.BillingUsage.GeminiUsageMetadata)
+				if err != nil {
+					return nil, nil, nil, err
+				}
+			}
+		}
+		if guard.report.Action == "retry" && guard.report.Result == "failed" {
+			// Keep the usage for settlement but do not report a second empty
+			// answer as success or enter the outer channel retry loop.
+			guard.report.Result = "empty"
+			c.JSON(http.StatusBadGateway, gin.H{"error": gin.H{"code": "empty_response", "type": "upstream_error", "message": "Gemini returned no text after retry"}})
+			return nil, nil, &usage, nil
+		}
+	}
+	info.ObserveResponseModel(ojson.GetBytes(body, "modelVersion").Str)
 	var grounding geminiGroundingCounter
-	grounding.observe(&geminiResponse)
+	grounding.observe(reply)
 	grounding.commit(info)
-	countGeminiBillableFunctionCalls(info, &geminiResponse)
-	if len(geminiResponse.Candidates) == 0 {
-		usage := buildUsageFromGeminiResponse(c, info, &geminiResponse)
+	countGeminiBillableFunctionCalls(info, reply)
+	return body, reply, &usage, nil
+}
 
+func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
+	responseBody, geminiResponse, usage, err := readGeminiReply(c, info, resp)
+	if err != nil {
+		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+	}
+	if geminiResponse == nil {
+		return usage, nil
+	}
+	if len(geminiResponse.Candidates) == 0 {
 		var newAPIError *types.NewAPIError
 		if geminiResponse.PromptFeedback != nil && geminiResponse.PromptFeedback.BlockReason != nil {
 			info.PerformanceBusinessRejection = true
@@ -460,13 +524,16 @@ func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 				"error": newAPIError.ToOpenAIError(common.UpstreamAddresses(c)...),
 			})
 		}
-		return &usage, nil
+		return usage, nil
 	}
-	fullTextResponse := responseGeminiChat2OpenAI(c, &geminiResponse)
+	fullTextResponse := responseGeminiChat2OpenAI(c, geminiResponse)
 	fullTextResponse.Model = info.UpstreamModelName
-	usage := buildUsageFromGeminiResponse(c, info, &geminiResponse)
-
-	fullTextResponse.Usage = usage
+	// The normal converter assumes STOP when the upstream omits a reason.
+	// Do not report a known partial reply as a clean stop after a failed join.
+	if r := info.GeminiRecovery; r != nil && r.Action != "" && r.FinishReason == "" && !r.LocalStop && r.Result != "rejected" && len(fullTextResponse.Choices) == 1 {
+		fullTextResponse.Choices[0].FinishReason = types.FinishReasonLength
+	}
+	fullTextResponse.Usage = *usage
 
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
@@ -490,7 +557,7 @@ func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 
-	return &usage, nil
+	return usage, nil
 }
 
 func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
