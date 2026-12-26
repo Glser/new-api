@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/relay/channel/internal/textrecovery"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/stretchr/testify/require"
@@ -191,7 +192,7 @@ func TestRecoveryLongOverlapAndIntentionalRepetition(t *testing.T) {
 		{"the road", "roadside", "roadside"},
 		{"the long road", "long road ahead", " ahead"},
 	} {
-		result, wait := trimRepeatedPrefix(tc.previous, tc.next, true)
+		result, wait := textrecovery.TrimRepeatedPrefix(tc.previous, tc.next, true)
 		require.False(t, wait)
 		require.Equal(t, tc.expected, result)
 	}

@@ -238,11 +238,16 @@ func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) {
 }
 
 func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data string) error {
+	return NamedEventData(c, resp.Type, data)
+}
+
+// NamedEventData propagates both write and flush errors to streaming adaptors.
+func NamedEventData(c *gin.Context, eventType, data string) error {
 	if requestContextDone(c) {
 		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
 	}
 
-	event := common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)}
+	event := common.CustomEvent{Data: fmt.Sprintf("event: %s\n", eventType)}
 	if err := event.Render(c.Writer); err != nil {
 		return err
 	}

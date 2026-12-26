@@ -38,6 +38,7 @@ import { Switch } from '@/components/ui/switch'
 
 import {
   SettingsForm,
+  SettingsSwitchField,
   SettingsSwitchContent,
   SettingsControlGroup,
   SettingsSwitchItem,
@@ -45,6 +46,7 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
+import { AntiTruncationGroupsField } from './anti-truncation-groups-field'
 import {
   formatJsonForTextarea,
   normalizeJsonString,
@@ -53,6 +55,8 @@ import {
 
 const schema = z.object({
   claude: z.object({
+    anti_truncation_groups: z.array(z.string().min(1)),
+    recover_incomplete_end_turn_enabled: z.boolean(),
     model_headers_settings: z.string().superRefine((value, ctx) => {
       const result = validateJsonString(value)
       if (!result.valid) {
@@ -83,6 +87,8 @@ type ClaudeSettingsFormValues = z.output<typeof schema>
 type ClaudeSettingsFormInput = z.input<typeof schema>
 
 type FlatClaudeSettings = {
+  'claude.anti_truncation_groups': string
+  'claude.recover_incomplete_end_turn_enabled': boolean
   'claude.model_headers_settings': string
   'claude.default_max_tokens': string
   'claude.thinking_adapter_enabled': boolean
@@ -90,39 +96,51 @@ type FlatClaudeSettings = {
 }
 
 type ClaudeSettingsCardProps = {
+  groupRatio: string
   defaultValues: ClaudeSettingsFormInput
 }
 
-export function ClaudeSettingsCard({ defaultValues }: ClaudeSettingsCardProps) {
-  const { t } = useTranslation()
-  const updateOption = useUpdateOption()
-  const normalizedDefaultsRef = useRef<FlatClaudeSettings>({
+function normalizeSettings(
+  values: ClaudeSettingsFormInput
+): FlatClaudeSettings {
+  return {
+    'claude.anti_truncation_groups': JSON.stringify(
+      values.claude.anti_truncation_groups
+    ),
+    'claude.recover_incomplete_end_turn_enabled':
+      values.claude.recover_incomplete_end_turn_enabled,
     'claude.model_headers_settings': normalizeJsonString(
-      defaultValues.claude.model_headers_settings
+      values.claude.model_headers_settings
     ),
     'claude.default_max_tokens': normalizeJsonString(
-      defaultValues.claude.default_max_tokens
+      values.claude.default_max_tokens
     ),
-    'claude.thinking_adapter_enabled':
-      defaultValues.claude.thinking_adapter_enabled,
+    'claude.thinking_adapter_enabled': values.claude.thinking_adapter_enabled,
     'claude.thinking_adapter_budget_tokens_percentage': Number(
-      defaultValues.claude.thinking_adapter_budget_tokens_percentage
+      values.claude.thinking_adapter_budget_tokens_percentage
     ),
-  })
+  }
+}
+
+export function ClaudeSettingsCard({
+  defaultValues,
+  groupRatio,
+}: ClaudeSettingsCardProps) {
+  const { t } = useTranslation()
+  const updateOption = useUpdateOption()
+  const normalizedDefaultsRef = useRef(normalizeSettings(defaultValues))
 
   const buildFormDefaults = (
     values: ClaudeSettingsFormInput
   ): ClaudeSettingsFormInput => ({
     claude: {
+      ...values.claude,
       model_headers_settings: formatJsonForTextarea(
         values.claude.model_headers_settings
       ),
       default_max_tokens: formatJsonForTextarea(
         values.claude.default_max_tokens
       ),
-      thinking_adapter_enabled: values.claude.thinking_adapter_enabled,
-      thinking_adapter_budget_tokens_percentage:
-        values.claude.thinking_adapter_budget_tokens_percentage,
     },
   })
 
@@ -136,35 +154,12 @@ export function ClaudeSettingsCard({ defaultValues }: ClaudeSettingsCardProps) {
   })
 
   useEffect(() => {
-    normalizedDefaultsRef.current = {
-      'claude.model_headers_settings': normalizeJsonString(
-        defaultValues.claude.model_headers_settings
-      ),
-      'claude.default_max_tokens': normalizeJsonString(
-        defaultValues.claude.default_max_tokens
-      ),
-      'claude.thinking_adapter_enabled':
-        defaultValues.claude.thinking_adapter_enabled,
-      'claude.thinking_adapter_budget_tokens_percentage': Number(
-        defaultValues.claude.thinking_adapter_budget_tokens_percentage
-      ),
-    }
-
+    normalizedDefaultsRef.current = normalizeSettings(defaultValues)
     form.reset(buildFormDefaults(defaultValues))
   }, [defaultValues, form])
 
   const onSubmit = async (values: ClaudeSettingsFormValues) => {
-    const normalized: FlatClaudeSettings = {
-      'claude.model_headers_settings': normalizeJsonString(
-        values.claude.model_headers_settings
-      ),
-      'claude.default_max_tokens': normalizeJsonString(
-        values.claude.default_max_tokens
-      ),
-      'claude.thinking_adapter_enabled': values.claude.thinking_adapter_enabled,
-      'claude.thinking_adapter_budget_tokens_percentage':
-        values.claude.thinking_adapter_budget_tokens_percentage,
-    }
+    const normalized = normalizeSettings(values)
 
     const updates = (
       Object.keys(normalized) as Array<keyof FlatClaudeSettings>
@@ -189,6 +184,37 @@ export function ClaudeSettingsCard({ defaultValues }: ClaudeSettingsCardProps) {
             onSave={form.handleSubmit(onSubmit)}
             isSaving={updateOption.isPending}
           />
+          <FormField
+            control={form.control}
+            name='claude.anti_truncation_groups'
+            render={({ field }) => (
+              <AntiTruncationGroupsField
+                groupRatio={groupRatio}
+                value={field.value}
+                onChange={field.onChange}
+                description={t(
+                  'Enforce stop sequences for Claude text replies. Empty or interrupted replies may trigger one extra request, billed by actual usage. Explicit output limits still apply.'
+                )}
+              />
+            )}
+          />
+
+          <FormField
+            control={form.control}
+            name='claude.recover_incomplete_end_turn_enabled'
+            render={({ field }) => (
+              <SettingsSwitchField
+                controlId='claude-recover-incomplete-end-turn'
+                checked={field.value}
+                onCheckedChange={field.onChange}
+                label={t('Continue replies that stop mid-sentence')}
+                description={t(
+                  'If Claude returns end_turn but the sentence looks unfinished, try one paid continuation for the selected groups. Skip requests with stop sequences.'
+                )}
+              />
+            )}
+          />
+
           <FormField
             control={form.control}
             name='claude.model_headers_settings'

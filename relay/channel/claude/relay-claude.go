@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"bytes"
 	"cmp"
 	"fmt"
 	"io"
@@ -93,6 +94,10 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		common.SysLog(common.LogText("error unmarshalling stream response: %s", err.Error()))
 		return types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
+	return handleClaudeStreamFrame(c, info, claudeInfo, claudeResponse, data)
+}
+
+func handleClaudeStreamFrame(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, claudeResponse dto.ClaudeResponse, data string) *types.NewAPIError {
 	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
 		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
 	}
@@ -105,7 +110,7 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	if claudeResponse.Delta != nil && claudeResponse.Delta.StopReason != nil {
 		maybeMarkClaudeRefusal(c, info, *claudeResponse.Delta.StopReason)
 	}
-	if claudeResponse.Type == "message_stop" {
+	if claudeResponse.Type == "message_stop" && info.ClaudeRecovery == nil {
 		info.StreamStatus.MarkCompleted()
 	}
 	if info.RelayFormat == types.RelayFormatClaude {
@@ -124,7 +129,13 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			}
 		}
 		countClaudeStreamBillableTools(info, &claudeResponse)
-		helper.ClaudeChunkData(c, claudeResponse, data)
+		if info.ClaudeRecovery != nil {
+			if err := helper.NamedEventData(c, claudeResponse.Type, data); err != nil {
+				return types.NewError(err, types.ErrorCodeBadResponse)
+			}
+		} else {
+			helper.ClaudeChunkData(c, claudeResponse, data)
+		}
 	} else if info.RelayFormat == types.RelayFormatOpenAI {
 		state, err := claudeToChatStreamState(info)
 		if err != nil {
@@ -146,6 +157,9 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		}
 		err = helper.ObjectData(c, response)
 		if err != nil {
+			if info.ClaudeRecovery != nil {
+				return types.NewError(err, types.ErrorCodeBadResponse)
+			}
 			logger.LogError(c, common.LogText("send_stream_response_failed: %s", err.Error()))
 		}
 	} else if info.RelayFormat == types.RelayFormatGemini {
@@ -273,6 +287,11 @@ func recordClaudeServerToolUse(info *relaycommon.RelayInfo, serverToolUse *dto.C
 }
 
 func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) {
+	completeClaudeUsage(c, info, claudeInfo, info.GetEstimatePromptTokens())
+	sendClaudeFinal(c, info, claudeInfo)
+}
+
+func completeClaudeUsage(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, promptEstimate int) {
 	// Claude input_tokens excludes cache reads and writes, so a fully cached
 	// prompt reports zero input; the prompt is uncounted only when the total
 	// with cache is zero as well. Zero output is uncounted only when content
@@ -284,7 +303,7 @@ func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, clau
 			common.SysLog(common.LogText("claude response usage is not complete, maybe upstream error"))
 		}
 		// 只补缺失字段，不整份覆盖——保留 message_start 已拿到的 cache 字段
-		fallback := service.ResponseText2Usage(c, claudeInfo.ResponseText.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
+		fallback := service.ResponseText2Usage(c, claudeInfo.ResponseText.String(), info.UpstreamModelName, promptEstimate)
 		// Each tool_use block costs about 40 output tokens beyond its name and JSON
 		// input (measured on Claude Haiku 4.5 and Sonnet 5 agent turns).
 		fallback.CompletionTokens += claudeInfo.ToolUseCount * 40
@@ -301,10 +320,10 @@ func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, clau
 		claudeInfo.Usage.UsageSemantic = "anthropic"
 	}
 	relayconvert.FinalizeClaudeStreamBillingUsage(claudeInfo)
+}
 
-	if info.RelayFormat == types.RelayFormatClaude {
-		//
-	} else if info.RelayFormat == types.RelayFormatOpenAI {
+func sendClaudeFinal(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) {
+	if info.RelayFormat == types.RelayFormatOpenAI {
 		if info.ShouldIncludeUsage {
 			openAIUsage := buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage)
 			response := helper.GenerateFinalUsageResponse(claudeInfo.ResponseId, claudeInfo.Created, info.UpstreamModelName, openAIUsage)
@@ -339,6 +358,9 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		ResponseText: strings.Builder{},
 		Usage:        &dto.Usage{},
 	}
+	if g := newClaudeRecovery(info, resp); g != nil {
+		return g.stream(c, resp, claudeInfo), nil
+	}
 	var err *types.NewAPIError
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		err = HandleStreamResponseData(c, info, claudeInfo, data)
@@ -355,34 +377,54 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	return claudeInfo.Usage, nil
 }
 
+func claudeMessageUsage(raw *dto.ClaudeUsage) *dto.Usage {
+	usage := &dto.Usage{}
+	if raw != nil {
+		usage.PromptTokens = raw.InputTokens
+		usage.CompletionTokens = raw.OutputTokens
+		usage.TotalTokens = raw.InputTokens + raw.OutputTokens
+		usage.UsageSemantic = "anthropic"
+		usage.BillingUsage = dto.CloneBillingUsage(raw.BillingUsage)
+		if usage.BillingUsage == nil {
+			usage.BillingUsage = dto.NewClaudeMessagesBillingUsage(raw)
+		}
+		usage.PromptTokensDetails.CachedTokens = raw.CacheReadInputTokens
+		usage.PromptTokensDetails.CachedCreationTokens = raw.CacheCreationInputTokens
+		usage.ClaudeCacheCreation5mTokens = raw.GetCacheCreation5mTokens()
+		usage.ClaudeCacheCreation1hTokens = raw.GetCacheCreation1hTokens()
+	}
+	return usage
+}
+
 func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, httpResp *http.Response, data []byte) *types.NewAPIError {
 	var claudeResponse dto.ClaudeResponse
-	err := common.Unmarshal(data, &claudeResponse)
-	if err != nil {
+	var err error
+	guard := newClaudeRecovery(info, httpResp)
+	if guard != nil && len(bytes.TrimSpace(data)) == 0 {
+		// A successful HTTP response can be empty after an upstream proxy
+		// disconnect. No message body was delivered or usage reported.
+		claudeResponse.Type = "message"
+	} else if err = common.Unmarshal(data, &claudeResponse); err != nil {
 		return types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
 	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
 		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
 	}
+	claudeInfo.Usage = claudeMessageUsage(claudeResponse.Usage)
+	if guard != nil {
+		data, claudeInfo.Usage = guard.adjustJSON(c, data, &claudeResponse, claudeInfo.Usage)
+		if data == nil {
+			return nil
+		}
+		if guard.report.Action != "" || guard.report.LocalStop {
+			claudeResponse = dto.ClaudeResponse{}
+			if err = common.Unmarshal(data, &claudeResponse); err != nil {
+				return types.NewError(err, types.ErrorCodeBadResponseBody, types.ErrOptionWithSkipRetry())
+			}
+		}
+	}
 	info.ObserveResponseModel(claudeResponse.Model)
 	maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason)
-	if claudeInfo.Usage == nil {
-		claudeInfo.Usage = &dto.Usage{}
-	}
-	if claudeResponse.Usage != nil {
-		claudeInfo.Usage.PromptTokens = claudeResponse.Usage.InputTokens
-		claudeInfo.Usage.CompletionTokens = claudeResponse.Usage.OutputTokens
-		claudeInfo.Usage.TotalTokens = claudeResponse.Usage.InputTokens + claudeResponse.Usage.OutputTokens
-		claudeInfo.Usage.UsageSemantic = "anthropic"
-		claudeInfo.Usage.BillingUsage = dto.CloneBillingUsage(claudeResponse.Usage.BillingUsage)
-		if claudeInfo.Usage.BillingUsage == nil {
-			claudeInfo.Usage.BillingUsage = dto.NewClaudeMessagesBillingUsage(claudeResponse.Usage)
-		}
-		claudeInfo.Usage.PromptTokensDetails.CachedTokens = claudeResponse.Usage.CacheReadInputTokens
-		claudeInfo.Usage.PromptTokensDetails.CachedCreationTokens = claudeResponse.Usage.CacheCreationInputTokens
-		claudeInfo.Usage.ClaudeCacheCreation5mTokens = claudeResponse.Usage.GetCacheCreation5mTokens()
-		claudeInfo.Usage.ClaudeCacheCreation1hTokens = claudeResponse.Usage.GetCacheCreation1hTokens()
-	}
 	var responseData []byte
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:

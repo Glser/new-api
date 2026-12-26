@@ -44,6 +44,7 @@ func DeleteManagedGroup(name, replacement string) (GroupDeleteResult, error) {
 		"GroupGroupRatio":  ratio_setting.GroupGroupRatio2JSONString(),
 		"AutoGroups":       setting.AutoGroups2JsonString(),
 		model_setting.GeminiAntiTruncationGroupsOption:   "[]",
+		model_setting.ClaudeAntiTruncationGroupsOption:   "[]",
 		"group_ratio_setting.group_special_usable_group": ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup.MarshalJSONString(),
 	}
 	err := DB.Transaction(func(tx *gorm.DB) error {
@@ -64,11 +65,12 @@ func DeleteManagedGroup(name, replacement string) (GroupDeleteResult, error) {
 		var usable map[string]string
 		var overrides map[string]map[string]float64
 		var special map[string]map[string]string
-		var auto, geminiRecovery []string
+		var auto, geminiRecovery, claudeRecovery []string
 		for key, target := range map[string]any{
 			"GroupRatio": &ratios, "TopupGroupRatio": &topup,
 			"UserUsableGroups": &usable, "GroupGroupRatio": &overrides,
 			model_setting.GeminiAntiTruncationGroupsOption: &geminiRecovery,
+			model_setting.ClaudeAntiTruncationGroupsOption: &claudeRecovery,
 			"AutoGroups": &auto, "group_ratio_setting.group_special_usable_group": &special,
 		} {
 			if err := json.Unmarshal([]byte(values[key]), target); err != nil {
@@ -135,6 +137,7 @@ func DeleteManagedGroup(name, replacement string) (GroupDeleteResult, error) {
 			"GroupRatio": ratios, "TopupGroupRatio": topup, "UserUsableGroups": usable,
 			"GroupGroupRatio": overrides, "AutoGroups": auto,
 			model_setting.GeminiAntiTruncationGroupsOption:   slices.DeleteFunc(geminiRecovery, func(group string) bool { return group == name }),
+			model_setting.ClaudeAntiTruncationGroupsOption:   slices.DeleteFunc(claudeRecovery, func(group string) bool { return group == name }),
 			"group_ratio_setting.group_special_usable_group": special,
 		} {
 			encoded, err := json.Marshal(value)
@@ -192,6 +195,7 @@ func RenameManagedGroup(oldName, newName string) error {
 		"GroupGroupRatio":  ratio_setting.GroupGroupRatio2JSONString(),
 		"AutoGroups":       setting.AutoGroups2JsonString(),
 		model_setting.GeminiAntiTruncationGroupsOption:   "[]",
+		model_setting.ClaudeAntiTruncationGroupsOption:   "[]",
 		"ModelRequestRateLimitGroup":                     setting.ModelRequestRateLimitGroup2JSONString(),
 		"group_ratio_setting.group_special_usable_group": ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup.MarshalJSONString(),
 	}

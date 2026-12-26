@@ -829,10 +829,14 @@ func TestGroupRenameAndDeleteCarryDetectionTargets(t *testing.T) {
 	require.NoError(t, db.Create(&model.GroupIQRun{TargetId: target.Id, Group: "vip", ModelName: "m", ProviderModelID: "m", Effort: "high", Status: model.GroupIQRunStatusSucceeded, Trigger: "manual", Planned: 1, OK: 1}).Error)
 
 	originalRecovery := model_setting.GetGeminiSettings().AntiTruncationGroups
+	originalClaudeRecovery := model_setting.GetClaudeSettings().AntiTruncationGroups
 	t.Cleanup(func() { model_setting.GetGeminiSettings().AntiTruncationGroups = originalRecovery })
+	t.Cleanup(func() { model_setting.GetClaudeSettings().AntiTruncationGroups = originalClaudeRecovery })
 	require.NoError(t, model.UpdateOption(model_setting.GeminiAntiTruncationGroupsOption, `["vip","svip"]`))
+	require.NoError(t, model.UpdateOption(model_setting.ClaudeAntiTruncationGroupsOption, `["vip","svip"]`))
 	require.NoError(t, model.RenameManagedGroup("vip", "premium"))
 	assert.Equal(t, []string{"premium", "svip"}, model_setting.GetGeminiSettings().AntiTruncationGroups)
+	assert.Equal(t, []string{"premium", "svip"}, model_setting.GetClaudeSettings().AntiTruncationGroups)
 	var renamed model.GroupIQTarget
 	require.NoError(t, db.First(&renamed, target.Id).Error)
 	assert.Equal(t, "premium", renamed.Group)
@@ -843,6 +847,7 @@ func TestGroupRenameAndDeleteCarryDetectionTargets(t *testing.T) {
 	_, err := model.DeleteManagedGroup("premium", "")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"svip"}, model_setting.GetGeminiSettings().AntiTruncationGroups)
+	assert.Equal(t, []string{"svip"}, model_setting.GetClaudeSettings().AntiTruncationGroups)
 	var targets, runs int64
 	require.NoError(t, db.Model(&model.GroupIQTarget{}).Where(&model.GroupIQTarget{Group: "premium"}).Count(&targets).Error)
 	require.NoError(t, db.Model(&model.GroupIQRun{}).Where(&model.GroupIQRun{Group: "premium"}).Count(&runs).Error)

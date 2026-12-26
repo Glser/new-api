@@ -1,4 +1,5 @@
-package gemini
+// Package textrecovery shares bounded text continuation helpers across adaptors.
+package textrecovery
 
 import (
 	"strings"
@@ -8,7 +9,7 @@ import (
 
 // Missing punctuation alone is common in chat, headings and code. Only act
 // on a narrow set of unfinished clauses, and only with explicit opt-in.
-func looksInterrupted(text string) bool {
+func LooksInterrupted(text string) bool {
 	text = strings.TrimSpace(text)
 	if utf8.RuneCountInString(text) < 12 || strings.Contains(text, "```") {
 		return false
@@ -28,10 +29,8 @@ func looksInterrupted(text string) bool {
 	return false
 }
 
-func continuationPrompt(text string) string {
+func ContinuationPrompt(text string) string {
 	switch {
-	case strings.ContainsFunc(text, func(r rune) bool { return unicode.In(r, unicode.Hiragana, unicode.Katakana) }):
-		return "直前の返答の続きだけを書いてください。言語、役割、視点、文体を保ち、前置きや繰り返しは避けてください。"
 	case strings.ContainsFunc(text, func(r rune) bool { return unicode.Is(unicode.Han, r) }):
 		return "从上一条回复中断处接着写，只输出缺失的后文。保持原有语言、角色、视角和文风，不要重复前文、添加开场白或替用户发言。"
 	default:
@@ -41,7 +40,7 @@ func continuationPrompt(text string) string {
 
 // Wait only while a longer overlap is possible. Bound both the suffix and
 // the amount held across SSE frames, even for highly repetitive generations.
-func trimRepeatedPrefix(previous, next string, final bool) (string, bool) {
+func TrimRepeatedPrefix(previous, next string, final bool) (string, bool) {
 	const maxOverlap = 16 << 10
 	if len(previous) > maxOverlap {
 		previous = previous[len(previous)-maxOverlap:]
@@ -109,4 +108,33 @@ func overlapBytes(previous, next string) int {
 		matched = advance(matched, previous[i])
 	}
 	return matched
+}
+
+// A stop may straddle two frames or even the seam between two requests.
+// Hold only a suffix that can still become a complete stop string.
+func StopAt(s string, stops []string, final bool) (output, pending string, matched string) {
+	end, hold := len(s), 0
+	for _, stop := range stops {
+		if stop == "" {
+			continue
+		}
+		if i := strings.Index(s, stop); i >= 0 {
+			if i < end {
+				end, matched = i, stop
+			}
+			continue
+		}
+		if !final {
+			for i := min(len(s), len(stop)-1); i > hold; i-- {
+				if strings.HasSuffix(s, stop[:i]) {
+					hold = i
+					break
+				}
+			}
+		}
+	}
+	if end < len(s) {
+		return s[:end], "", matched
+	}
+	return s[:end-hold], s[end-hold:], ""
 }

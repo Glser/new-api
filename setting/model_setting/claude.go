@@ -3,20 +3,34 @@ package model_setting
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/config"
 )
 
-//var claudeHeadersSettings = map[string][]string{}
-//
-//var ClaudeThinkingAdapterEnabled = true
-//var ClaudeThinkingAdapterMaxTokens = 8192
-//var ClaudeThinkingAdapterBudgetTokensPercentage = 0.8
+const ClaudeAntiTruncationGroupsOption = "claude.anti_truncation_groups"
+
+// Match the routed group once per request, including resolved auto routes.
+func ClaudeRecoverySettings(group string) (enabled, recoverEndTurn bool) {
+	if group == "" || group == "auto" {
+		return false, false
+	}
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	enabled = slices.Contains(claudeSettings.AntiTruncationGroups, group)
+	return enabled, enabled && claudeSettings.RecoverIncompleteEndTurnEnabled
+}
+
+func ValidateClaudeAntiTruncationGroups(value string) error {
+	return validateAntiTruncationGroups(ClaudeAntiTruncationGroupsOption, value)
+}
 
 // ClaudeSettings 定义Claude模型的配置
 type ClaudeSettings struct {
+	AntiTruncationGroups                  []string                       `json:"anti_truncation_groups"`
+	RecoverIncompleteEndTurnEnabled       bool                           `json:"recover_incomplete_end_turn_enabled"`
 	HeadersSettings                       map[string]map[string][]string `json:"model_headers_settings"`
 	DefaultMaxTokens                      map[string]int                 `json:"default_max_tokens"`
 	ThinkingAdapterEnabled                bool                           `json:"thinking_adapter_enabled"`
@@ -25,6 +39,7 @@ type ClaudeSettings struct {
 
 // 默认配置
 var defaultClaudeSettings = ClaudeSettings{
+	AntiTruncationGroups:   []string{},
 	HeadersSettings:        map[string]map[string][]string{},
 	ThinkingAdapterEnabled: true,
 	DefaultMaxTokens: map[string]int{

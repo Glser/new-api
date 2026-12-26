@@ -1176,3 +1176,27 @@ func TestSamePriceCacheReadsRemainInInput(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeRecoverySettle(t *testing.T) {
+	// A fully cached first request still has a context length. Combining
+	// contexts would incorrectly put both calls into the high tier.
+	calls := [2]*dto.Usage{
+		{UsageSemantic: "anthropic", PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 80}},
+		{UsageSemantic: "anthropic", PromptTokens: 30, PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 80}, CompletionTokens: 10},
+	}
+	total := &dto.Usage{UsageSemantic: "anthropic", PromptTokens: 30, PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 160}, CompletionTokens: 10}
+	expr := `len <= 100 ? tier("short",p+cr+c) : tier("long",(p+cr+c)*2)`
+	info := makeRelayInfo(expr, 1, 80, 10)
+	info.ClaudeRecovery = &relaycommon.TextRecoveryInfo{Calls: calls}
+	ok, q, result := tryTieredTextSettle(info, total, true, map[string]bool{"cr": true})
+	require.True(t, ok)
+	require.NotNil(t, result)
+	require.Equal(t, 160, q)
+	require.Equal(t, []string{"short", "long"}, info.ClaudeRecovery.Tiers)
+	info = makeRelayInfo(`tier("once", fixed(0.01))`, 1, 80, 10)
+	info.ClaudeRecovery = &relaycommon.TextRecoveryInfo{Calls: calls}
+	ok, q, result = tryTieredTextSettle(info, total, true, nil)
+	require.True(t, ok)
+	require.NotNil(t, result)
+	require.Equal(t, 5000, q)
+}

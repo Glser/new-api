@@ -92,13 +92,17 @@ func GeminiRecoverySettings(group string) (enabled, recoverStop bool) {
 }
 
 func ValidateGeminiAntiTruncationGroups(value string) error {
+	return validateAntiTruncationGroups(GeminiAntiTruncationGroupsOption, value)
+}
+
+func validateAntiTruncationGroups(option, value string) error {
 	var groups []string
 	if err := common.UnmarshalJsonStr(value, &groups); err != nil || groups == nil {
-		return fmt.Errorf("gemini.anti_truncation_groups must be a JSON array of group names")
+		return fmt.Errorf("%s must be a JSON array of group names", option)
 	}
 	for _, name := range groups {
-		if strings.TrimSpace(name) == "" || name == "auto" || strings.Contains(name, ",") {
-			return fmt.Errorf("invalid Gemini anti-truncation group %q", name)
+		if strings.TrimSpace(name) != name || name == "" || name == "auto" || strings.Contains(name, ",") {
+			return fmt.Errorf("invalid group %q in %s", name, option)
 		}
 	}
 	return nil

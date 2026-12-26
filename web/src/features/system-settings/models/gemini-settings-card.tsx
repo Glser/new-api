@@ -24,7 +24,6 @@ import { toast } from 'sonner'
 import * as z from 'zod'
 
 import { JsonCodeEditor } from '@/components/json-code-editor'
-import { MultiSelect } from '@/components/multi-select'
 import {
   Form,
   FormControl,
@@ -47,7 +46,7 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
-import { safeJsonParse } from '../utils/json-parser'
+import { AntiTruncationGroupsField } from './anti-truncation-groups-field'
 import {
   formatJsonForTextarea,
   normalizeJsonString,
@@ -126,14 +125,6 @@ export function GeminiSettingsCard({
 }: GeminiSettingsCardProps) {
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
-  const groupOptions = useMemo(() => {
-    const ratios = safeJsonParse<Record<string, number>>(groupRatio, {
-      fallback: {},
-    })
-    return Object.keys(ratios)
-      .filter((name) => name !== 'auto')
-      .map((name) => ({ label: name, value: name }))
-  }, [groupRatio])
   const normalizedDefaultsRef = useRef<FlatGeminiSettings>({
     'gemini.recover_incomplete_stop_enabled':
       defaultValues.gemini.recover_incomplete_stop_enabled,
@@ -282,23 +273,14 @@ export function GeminiSettingsCard({
             control={form.control}
             name='gemini.anti_truncation_groups'
             render={({ field }) => (
-              <FormItem>
-                <FormLabel>{t('Anti-truncation groups')}</FormLabel>
-                <FormControl>
-                  <MultiSelect
-                    options={groupOptions}
-                    selected={field.value}
-                    onChange={field.onChange}
-                    placeholder={t('Disabled when no groups are selected')}
-                  />
-                </FormControl>
-                <FormDescription>
-                  {t(
-                    'Enforce stop sequences for Gemini text replies. An empty or interrupted reply may trigger one extra request, billed by actual usage.'
-                  )}
-                </FormDescription>
-                <FormMessage />
-              </FormItem>
+              <AntiTruncationGroupsField
+                groupRatio={groupRatio}
+                value={field.value}
+                onChange={field.onChange}
+                description={t(
+                  'Enforce stop sequences for Gemini text replies. An empty or interrupted reply may trigger one extra request, billed by actual usage.'
+                )}
+              />
             )}
           />
 

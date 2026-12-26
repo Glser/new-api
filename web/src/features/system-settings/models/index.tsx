@@ -41,6 +41,8 @@ const defaultModelSettings: ModelsPageSettings = {
   'gemini.thinking_adapter_budget_tokens_percentage': 0.6,
   'gemini.function_call_thought_signature_enabled': true,
   'gemini.remove_function_response_id_enabled': true,
+  'claude.anti_truncation_groups': '[]',
+  'claude.recover_incomplete_end_turn_enabled': false,
   'claude.model_headers_settings': '',
   'claude.default_max_tokens': '',
   'claude.thinking_adapter_enabled': true,

@@ -1,7 +1,6 @@
 package gemini
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -11,12 +10,12 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/pkg/billingexpr"
-	"github.com/QuantumNous/new-api/relay/channel"
+	"github.com/QuantumNous/new-api/relay/channel/internal/textrecovery"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -32,6 +31,7 @@ type textRecovery struct {
 	limit       int
 	recoverStop bool
 	report      *relaycommon.GeminiRecoveryInfo
+	walletErr   *service.WalletBalanceError
 }
 
 func newTextRecovery(info *relaycommon.RelayInfo, resp *http.Response) *textRecovery {
@@ -153,7 +153,7 @@ func (g *textRecovery) action(a *generation, used int) string {
 	case "STOP":
 		// Upstream can strip a client stop sequence before returning STOP.
 		// Never guess that such a reply was interrupted.
-		if len(g.stops) > 0 || (!empty && (!g.recoverStop || !looksInterrupted(a.text.String()))) {
+		if len(g.stops) > 0 || (!empty && (!g.recoverStop || !textrecovery.LooksInterrupted(a.text.String()))) {
 			return ""
 		}
 	case "MAX_TOKENS":
@@ -219,7 +219,7 @@ func (g *textRecovery) nextBody(a *generation, mode string, used int) ([]byte, e
 	if mode == "context" {
 		for _, turn := range []dto.GeminiChatContent{
 			{Role: "model", Parts: []dto.GeminiPart{{Text: a.text.String()}}},
-			{Role: "user", Parts: []dto.GeminiPart{{Text: continuationPrompt(a.text.String())}}},
+			{Role: "user", Parts: []dto.GeminiPart{{Text: textrecovery.ContinuationPrompt(a.text.String())}}},
 		} {
 			raw, err = sjson.SetBytes(raw, "contents.-1", turn)
 			if err != nil {
@@ -262,39 +262,7 @@ func (g *textRecovery) follow(c *gin.Context, a *generation, first *dto.Usage) (
 	if err != nil || ctx.Err() != nil {
 		return nil, nil
 	}
-	if b := g.info.Billing; b != nil {
-		// Do not require twice the wallet balance for a per-request price.
-		price := g.info.PriceData
-		target := max(b.GetPreConsumedQuota(), price.QuotaToPreConsume)
-		snap := g.info.TieredBillingSnapshot
-		if !price.UsePrice && (snap == nil || snap.EstimatedBillingUnit != billingexpr.BillingUnitRequest) {
-			target += price.QuotaToPreConsume
-		}
-		if err = b.ReserveBeforeSubmit(target); err != nil {
-			log.Result = "quota_denied"
-			return nil, nil
-		}
-	}
-	if ctx.Err() != nil {
-		return nil, nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(max(1, constant.StreamingTimeout))*time.Second)
-	req := g.request.Clone(ctx)
-	req.Body = io.NopCloser(bytes.NewReader(body))
-	req.ContentLength = int64(len(body))
-	req.GetBody = nil
-	req.Header.Del("Content-Length")
-	result, err := channel.DoRequest(c, req, g.info)
-	if err != nil {
-		cancel()
-		return nil, nil
-	}
-	if result.StatusCode != http.StatusOK || g.info.IsStream != strings.HasPrefix(result.Header.Get("Content-Type"), "text/event-stream") {
-		cancel()
-		result.Body.Close()
-		return nil, nil
-	}
-	return result, cancel
+	return textrecovery.Follow(c, g.info, g.request, body, log, &g.walletErr)
 }
 
 // MergeGeminiUsageMetadataNonZero is for snapshots within a response. Here
@@ -336,31 +304,9 @@ func combineGeminiUsage(first, second *dto.Usage) *dto.Usage {
 	return &total
 }
 
-// A stop may straddle two frames or even the seam between two requests.
-// Hold only a suffix that can still become a complete stop string.
-func stopAt(s string, stops []string, final bool) (output, pending string, hit bool) {
-	end, hold := len(s), 0
-	for _, stop := range stops {
-		if stop == "" {
-			continue
-		}
-		if i := strings.Index(s, stop); i >= 0 {
-			end = min(end, i)
-			continue
-		}
-		if !final {
-			for i := min(len(s), len(stop)-1); i > hold; i-- {
-				if strings.HasSuffix(s, stop[:i]) {
-					hold = i
-					break
-				}
-			}
-		}
-	}
-	if end < len(s) {
-		return s[:end], "", true
-	}
-	return s[:end-hold], s[end-hold:], false
+func stopAt(s string, stops []string, final bool) (string, string, bool) {
+	out, pending, matched := textrecovery.StopAt(s, stops, final)
+	return out, pending, matched != ""
 }
 
 // Only modify the plain text parts. Native requests keep the surrounding
@@ -431,7 +377,7 @@ func (g *textRecovery) adjustJSON(c *gin.Context, body []byte, original *dto.Gem
 		return data, total
 	}
 	if g.report.Action == "context" {
-		newText, _ = trimRepeatedPrefix(text, newText, true)
+		newText, _ = textrecovery.TrimRepeatedPrefix(text, newText, true)
 	}
 	if strings.TrimSpace(newText) == "" {
 		// A model may advance its checkpoint while still thinking. Keep the
@@ -462,10 +408,14 @@ func (g *textRecovery) adjustJSON(c *gin.Context, body []byte, original *dto.Gem
 	return []byte(raw), total
 }
 
-func emptyRetryQuotaError() gin.H {
+func (g *textRecovery) emptyRetryQuotaError() gin.H {
+	message := "Insufficient quota to retry an empty Gemini response"
+	if g.walletErr != nil {
+		message = g.walletErr.Error()
+	}
 	return gin.H{"error": gin.H{
 		"code":    types.ErrorCodeInsufficientUserQuota,
 		"type":    "insufficient_quota",
-		"message": "Insufficient quota to retry an empty Gemini response",
+		"message": message,
 	}}
 }

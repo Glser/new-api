@@ -143,8 +143,15 @@ const MODELS_SECTIONS = [
             }}
           />
           <ClaudeSettingsCard
+            groupRatio={settings.GroupRatio}
             defaultValues={{
               claude: {
+                anti_truncation_groups: safeJsonParse<string[]>(
+                  settings['claude.anti_truncation_groups'],
+                  { fallback: [] }
+                ),
+                recover_incomplete_end_turn_enabled:
+                  settings['claude.recover_incomplete_end_turn_enabled'],
                 model_headers_settings:
                   settings['claude.model_headers_settings'],
                 default_max_tokens: settings['claude.default_max_tokens'],

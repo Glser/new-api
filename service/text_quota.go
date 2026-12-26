@@ -397,16 +397,19 @@ func usageSemanticFromUsage(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) 
 	return "openai"
 }
 
-// The client sees one reply, but each Gemini call has its own context length.
+// The client sees one reply, but each upstream call has its own context length.
 // Price token usage per call using the same frozen expression and group. A
 // fixed price, a reservation fallback and tool surcharges apply only once.
 func tryTieredTextSettle(info *relaycommon.RelayInfo, usage *dto.Usage, claude bool, usedVars map[string]bool) (bool, int, *billingexpr.TieredResult) {
 	recovery := info.GeminiRecovery
-	if recovery == nil || !ValidUsage(recovery.Calls[0]) || !ValidUsage(recovery.Calls[1]) {
+	if info.ClaudeRecovery != nil {
+		recovery = info.ClaudeRecovery
+	}
+	if recovery == nil || !dto.HasOpenAIUsageTokens(recovery.Calls[0]) || !dto.HasOpenAIUsageTokens(recovery.Calls[1]) {
 		return TryTieredSettle(info, BuildTieredTokenParams(usage, claude, usedVars))
 	}
 	price := func(call *dto.Usage) (bool, int, *billingexpr.TieredResult) {
-		return TryTieredSettle(info, BuildTieredTokenParams(effectiveBillingUsage(call), false, usedVars))
+		return TryTieredSettle(info, BuildTieredTokenParams(effectiveBillingUsage(call), claude, usedVars))
 	}
 	ok, quota, first := price(recovery.Calls[0])
 	if !ok || first == nil || first.BillingUnit == billingexpr.BillingUnitRequest {
@@ -428,7 +431,7 @@ func tryTieredTextSettle(info *relaycommon.RelayInfo, usage *dto.Usage, claude b
 	first.ActualQuotaAfterGroup, first.Clamp = common.QuotaRoundChecked(first.ActualQuotaBeforeGroup * info.TieredBillingSnapshot.GroupRatio)
 	noteQuotaClamp(info, first.Clamp)
 	if first.BillingTokens != nil {
-		tokens := BuildTieredTokenParams(usage, false, usedVars)
+		tokens := BuildTieredTokenParams(usage, claude, usedVars)
 		first.BillingTokens = &tokens
 	}
 	return true, first.ActualQuotaAfterGroup, first

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -88,5 +89,24 @@ func TestValidateClaudeDefaultMaxTokens(t *testing.T) {
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.wantErr)
 		})
+	}
+}
+
+func TestClaudeRecoverySettings(t *testing.T) {
+	old := claudeSettings
+	t.Cleanup(func() { claudeSettings = old })
+	defaults, err := config.ConfigToMap(&defaultClaudeSettings)
+	require.NoError(t, err)
+	require.Equal(t, "[]", defaults["anti_truncation_groups"])
+	require.Equal(t, "false", defaults["recover_incomplete_end_turn_enabled"])
+	for _, value := range []string{`null`, `[1]`, `["auto"]`, `[""]`, `[" x"]`, `["x,y"]`, `{}`} {
+		require.Error(t, ValidateClaudeAntiTruncationGroups(value))
+	}
+	require.NoError(t, ValidateClaudeAntiTruncationGroups(`[]`))
+	require.NoError(t, config.UpdateConfigFromMap(&claudeSettings, map[string]string{"anti_truncation_groups": `["Claude【角色扮演】"]`, "recover_incomplete_end_turn_enabled": "true"}))
+	for _, group := range []string{"", "auto", "Claude【角色扮演】", "claude【角色扮演】", "other"} {
+		enabled, detect := ClaudeRecoverySettings(group)
+		require.Equal(t, group == "Claude【角色扮演】", enabled)
+		require.Equal(t, enabled, detect)
 	}
 }

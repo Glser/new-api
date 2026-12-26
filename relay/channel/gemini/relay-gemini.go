@@ -512,7 +512,7 @@ func readGeminiReply(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Res
 			}
 		}
 		if guard.report.Action == "retry" && guard.report.Result == "quota_denied" {
-			c.JSON(http.StatusForbidden, emptyRetryQuotaError())
+			c.JSON(http.StatusForbidden, guard.emptyRetryQuotaError())
 			return nil, nil, usage, nil
 		}
 		if guard.report.Action == "retry" && guard.report.Result == "failed" {

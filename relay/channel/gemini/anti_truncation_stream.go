@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/relay/channel/internal/textrecovery"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -107,7 +108,7 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	// No trustworthy terminal after recovery. Do not invent a successful
 	// finish or replay the request through the outer channel retry loop.
 	if s.pending != "" || s.overlap != "" {
-		rest, _ := trimRepeatedPrefix(s.previous, s.overlap, true)
+		rest, _ := textrecovery.TrimRepeatedPrefix(s.previous, s.overlap, true)
 		text, _, _ := stopAt(s.pending+rest, s.stops, true)
 		if text != "" {
 			s.send(replaceVisible(`{"candidates":[{"index":0,"content":{"role":"model"}}]}`, text), nil)
@@ -115,7 +116,7 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	}
 	if guard.report.Action == "retry" && guard.report.Result == "quota_denied" {
 		info.StreamStatus.MarkFailed(string(types.ErrorCodeInsufficientUserQuota), "insufficient_quota", http.StatusForbidden)
-		_ = helper.ObjectData(c, emptyRetryQuotaError())
+		_ = helper.ObjectData(c, guard.emptyRetryQuotaError())
 		return usage, nil
 	}
 	info.StreamStatus.MarkFailed("incomplete_response", "upstream_error", http.StatusBadGateway)
@@ -204,7 +205,7 @@ func (s *recoveryStream) frame(raw string, frame *dto.GeminiChatResponse, sr *he
 	text := original
 	if s.previous != "" {
 		var wait bool
-		text, wait = trimRepeatedPrefix(s.previous, s.overlap+text, s.leg.reason != "")
+		text, wait = textrecovery.TrimRepeatedPrefix(s.previous, s.overlap+text, s.leg.reason != "")
 		if wait {
 			s.overlap = text
 			// Wait on visible text only. Thoughts, signatures and native
