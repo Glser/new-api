@@ -81,7 +81,7 @@ type TokenCountMeta struct {
 	estimatePromptTokens int
 }
 
-// GeminiRecoveryInfo holds diagnostics only. Never record user text or opaque continuation tokens.
+// GeminiRecoveryInfo holds usage and diagnostics, never text or continuation tokens.
 type GeminiRecoveryInfo struct {
 	FinishReason string `json:"finish_reason,omitempty"`
 	FirstTextMS  int64  `json:"first_text_ms,omitempty"`
@@ -91,6 +91,10 @@ type GeminiRecoveryInfo struct {
 	Result       string `json:"result,omitempty"`
 	ExtraInput   int    `json:"extra_input,omitempty"`
 	ExtraOutput  int    `json:"extra_output,omitempty"`
+	// Keep the two independent context lengths for tier selection. Only the
+	// aggregate usage is sent to the client. Do not serialize billing internals.
+	Calls [2]*dto.Usage `json:"-"`
+	Tiers []string      `json:"tiers,omitempty"`
 }
 
 type RelayInfo struct {

@@ -98,6 +98,12 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 	t.Helper()
 	const mixed = `len <= 32000 ? tier("short", fixed(0.01)) : tier("long", p * 2)`
 	const flat = `tier("request", fixed(0.01))`
+	const contextTiers = `len <= 200000 ? tier("standard", p * 3 + c * 15) : tier("long_context", p * 6 + c * 22.5)`
+	recovery := &relaycommon.GeminiRecoveryInfo{Calls: [2]*dto.Usage{
+		{PromptTokens: 110000, CompletionTokens: 100, TotalTokens: 110100},
+		{PromptTokens: 110200, CompletionTokens: 100, TotalTokens: 110300},
+	}}
+	combined := &dto.Usage{PromptTokens: 220200, CompletionTokens: 200, TotalTokens: 220400}
 	const startingQuota = 2_000_000
 	const imageExpression = `tier("standard", p * 5 + cr * 1.25 + img * 8 + img_cr * 2 + c * 30)`
 	imageUsage := &dto.Usage{PromptTokens: 1000, CompletionTokens: 100, TotalTokens: 1100,
@@ -115,7 +121,10 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 		want                                      int
 		unit                                      billingexpr.BillingUnit
 		requestedImages, actualImages             int
+		recovery                                  *relaycommon.GeminiRecoveryInfo
 	}{
+		{name: "Gemini continuation prices each context separately", expression: contextTiers, estimate: 110000, usage: combined, recovery: recovery, want: 331800, unit: billingexpr.BillingUnitToken},
+		{name: "Gemini continuation charges one request price", expression: flat, estimate: 110000, usage: combined, recovery: recovery, want: 5000, unit: billingexpr.BillingUnitRequest},
 		{name: "missing usage charges once", expression: flat, want: 5000, unit: billingexpr.BillingUnitRequest},
 		{name: "zero usage charges once", expression: flat, usage: &dto.Usage{}, want: 5000, unit: billingexpr.BillingUnitRequest},
 		{name: "stream charges once", expression: flat, stream: true, usage: &dto.Usage{PromptTokens: 100, CompletionTokens: 20, TotalTokens: 120}, want: 5000, unit: billingexpr.BillingUnitRequest},
@@ -179,6 +188,10 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 			snapshot.EstimatedImageCount = trace.ImageCount
 			info := &relaycommon.RelayInfo{UserId: user.Id, TokenId: token.Id, TokenKey: token.Key, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channel.Id}, OriginModelName: "fixed-test", UsingGroup: "default", UserGroup: "default", UserSetting: dto.UserSetting{BillingPreference: "wallet_only"}, ForcePreConsume: true, StartTime: time.Now(), IsStream: tc.stream, RelayFormat: types.RelayFormatOpenAI, PriceData: hosttypes.PriceData{GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: group}}, TieredBillingSnapshot: snapshot, BillingRequestInput: request}
 			info.SetEstimatePromptTokens(tc.estimate)
+			if tc.recovery != nil {
+				r := *tc.recovery
+				info.GeminiRecovery = &r
+			}
 			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 			ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
 			if tc.expression == imageExpression {
@@ -258,6 +271,12 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 					var other map[string]any
 					require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
 					assert.Equal(t, string(tc.unit), other["billing_unit"])
+					if tc.expression == contextTiers {
+						assert.Equal(t, "standard", other["matched_tier"])
+						assert.Equal(t, []string{"standard", "standard"}, info.GeminiRecovery.Tiers)
+						assert.Equal(t, combined.PromptTokens, log.PromptTokens)
+						assert.NotContains(t, log.Other, "Calls")
+					}
 					if tc.requestedImages > 0 {
 						count := tc.actualImages
 						if count == 0 {

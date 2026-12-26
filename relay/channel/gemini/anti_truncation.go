@@ -8,10 +8,10 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -26,16 +26,21 @@ import (
 // A recovery belongs to one selected channel attempt. Reuse the final Gemini
 // request (after plugins and overrides), never the client's unconverted JSON.
 type textRecovery struct {
-	info    *relaycommon.RelayInfo
-	request *http.Request
-	stops   []string
-	limit   int
-	report  *relaycommon.GeminiRecoveryInfo
+	info        *relaycommon.RelayInfo
+	request     *http.Request
+	stops       []string
+	limit       int
+	recoverStop bool
+	report      *relaycommon.GeminiRecoveryInfo
 }
 
 func newTextRecovery(info *relaycommon.RelayInfo, resp *http.Response) *textRecovery {
 	if info.ChannelMeta == nil || info.ChannelType != constant.ChannelTypeGemini || info.IsChannelTest ||
-		!model_setting.GeminiAntiTruncationEnabled(info.UsingGroup) || resp.Request == nil || resp.Request.GetBody == nil {
+		resp.Request == nil || resp.Request.GetBody == nil {
+		return nil
+	}
+	enabled, recoverStop := model_setting.GeminiRecoverySettings(info.UsingGroup)
+	if !enabled {
 		return nil
 	}
 	chat := info.RelayFormat == types.RelayFormatOpenAI && info.RelayMode == relayconstant.RelayModeChatCompletions
@@ -51,20 +56,25 @@ func newTextRecovery(info *relaycommon.RelayInfo, resp *http.Response) *textReco
 	// Do not replay tool transactions, media generation, JSON schemas or
 	// multi-candidate requests as a text conversation.
 	var req struct {
-		GenerationConfig  dto.GeminiChatGenerationConfig `json:"generationConfig"`
-		Tools             []common.RawMessage            `json:"tools"`
-		ContinuationToken common.RawMessage              `json:"continuationToken"`
+		GenerationConfig       dto.GeminiChatGenerationConfig  `json:"generationConfig"`
+		GenerationConfigSnake  *dto.GeminiChatGenerationConfig `json:"generation_config"`
+		Tools                  []common.RawMessage             `json:"tools"`
+		ContinuationToken      common.RawMessage               `json:"continuationToken"`
+		ContinuationTokenSnake common.RawMessage               `json:"continuation_token"`
 	}
 	if err = common.DecodeJsonBody(reader, &req); err != nil {
 		return nil
 	}
 	cfg := req.GenerationConfig
-	if len(req.Tools) > 0 || len(req.ContinuationToken) > 0 || cfg.CandidateCount != nil && *cfg.CandidateCount != 1 ||
+	if req.GenerationConfigSnake != nil {
+		cfg = *req.GenerationConfigSnake
+	}
+	if len(req.Tools) > 0 || len(req.ContinuationToken) > 0 || len(req.ContinuationTokenSnake) > 0 || cfg.CandidateCount != nil && *cfg.CandidateCount != 1 ||
 		cfg.ResponseMimeType != "" && cfg.ResponseMimeType != "text/plain" || cfg.ResponseSchema != nil || cfg.ResponseJsonSchema != nil ||
 		len(cfg.ResponseModalities) > 0 && (len(cfg.ResponseModalities) != 1 || cfg.ResponseModalities[0] != "TEXT") {
 		return nil
 	}
-	g := &textRecovery{info: info, request: resp.Request, stops: cfg.StopSequences, report: &relaycommon.GeminiRecoveryInfo{}}
+	g := &textRecovery{info: info, request: resp.Request, stops: cfg.StopSequences, recoverStop: recoverStop, report: &relaycommon.GeminiRecoveryInfo{}}
 	if cfg.MaxOutputTokens != nil {
 		g.limit = int(*cfg.MaxOutputTokens)
 	}
@@ -141,7 +151,9 @@ func (g *textRecovery) action(a *generation, used int) string {
 	empty := strings.TrimSpace(a.text.String()) == ""
 	switch a.reason {
 	case "STOP":
-		if !empty || len(g.stops) > 0 {
+		// Upstream can strip a client stop sequence before returning STOP.
+		// Never guess that such a reply was interrupted.
+		if len(g.stops) > 0 || (!empty && (!g.recoverStop || !looksInterrupted(a.text.String()))) {
 			return ""
 		}
 	case "MAX_TOKENS":
@@ -166,8 +178,6 @@ func (g *textRecovery) action(a *generation, used int) string {
 // *additional* tokens for a text continuation, not a new full generation.
 const continuationBudget = 1024
 
-const continueText = "Continue the last assistant reply exactly where it was interrupted. Output only the missing continuation in the same language, style and role. Do not repeat the previous text or add a preface."
-
 func (g *textRecovery) nextBody(a *generation, mode string, used int) ([]byte, error) {
 	r, err := g.request.GetBody()
 	if err != nil {
@@ -178,13 +188,23 @@ func (g *textRecovery) nextBody(a *generation, mode string, used int) ([]byte, e
 	if err != nil {
 		return nil, err
 	}
+	// Preserve the spelling of passthrough options. Adding a second spelling
+	// could leave the original (larger) budget active on the follow-up.
+	config := "generationConfig"
+	if gjson.GetBytes(raw, "generation_config").Exists() {
+		config = "generation_config"
+	}
+	limitPath := config + ".maxOutputTokens"
+	if gjson.GetBytes(raw, config+".max_output_tokens").Exists() {
+		limitPath = config + ".max_output_tokens"
+	}
 	if mode == "native" {
 		raw, err = sjson.SetRawBytes(raw, "continuationToken", a.token)
 		if err != nil {
 			return nil, err
 		}
 		if a.reason == "MAX_TOKENS" {
-			return sjson.SetBytes(raw, "generationConfig.maxOutputTokens", used+continuationBudget)
+			return sjson.SetBytes(raw, limitPath, used+continuationBudget)
 		}
 		return raw, nil
 	}
@@ -199,7 +219,7 @@ func (g *textRecovery) nextBody(a *generation, mode string, used int) ([]byte, e
 	if mode == "context" {
 		for _, turn := range []dto.GeminiChatContent{
 			{Role: "model", Parts: []dto.GeminiPart{{Text: a.text.String()}}},
-			{Role: "user", Parts: []dto.GeminiPart{{Text: continueText}}},
+			{Role: "user", Parts: []dto.GeminiPart{{Text: continuationPrompt(a.text.String())}}},
 		} {
 			raw, err = sjson.SetBytes(raw, "contents.-1", turn)
 			if err != nil {
@@ -208,10 +228,10 @@ func (g *textRecovery) nextBody(a *generation, mode string, used int) ([]byte, e
 		}
 	}
 	if mode == "context" && g.limit == 0 {
-		return sjson.SetBytes(raw, "generationConfig.maxOutputTokens", continuationBudget)
+		return sjson.SetBytes(raw, limitPath, continuationBudget)
 	}
 	if g.limit > 0 && used > 0 {
-		return sjson.SetBytes(raw, "generationConfig.maxOutputTokens", g.limit-used)
+		return sjson.SetBytes(raw, limitPath, g.limit-used)
 	}
 	return raw, nil
 }
@@ -226,6 +246,9 @@ func (g *textRecovery) follow(c *gin.Context, a *generation, first *dto.Usage) (
 	}
 	log := g.report
 	log.Action, log.Trigger, log.Result = mode, a.reason, "failed"
+	if mode == "context" && a.reason == "STOP" {
+		log.Trigger = "incomplete_stop"
+	}
 	if log.Trigger == "" {
 		log.Trigger = "missing_terminal"
 	}
@@ -240,7 +263,13 @@ func (g *textRecovery) follow(c *gin.Context, a *generation, first *dto.Usage) (
 		return nil, nil
 	}
 	if b := g.info.Billing; b != nil {
-		target := max(b.GetPreConsumedQuota(), g.info.PriceData.QuotaToPreConsume) + g.info.PriceData.QuotaToPreConsume
+		// Do not require twice the wallet balance for a per-request price.
+		price := g.info.PriceData
+		target := max(b.GetPreConsumedQuota(), price.QuotaToPreConsume)
+		snap := g.info.TieredBillingSnapshot
+		if !price.UsePrice && (snap == nil || snap.EstimatedBillingUnit != billingexpr.BillingUnitRequest) {
+			target += price.QuotaToPreConsume
+		}
 		if err = b.ReserveBeforeSubmit(target); err != nil {
 			log.Result = "quota_denied"
 			return nil, nil
@@ -273,6 +302,11 @@ func (g *textRecovery) follow(c *gin.Context, a *generation, first *dto.Usage) (
 // the existing request settlement, including the canonical billing sidecar.
 func (g *textRecovery) sumUsage(first, second *dto.Usage) *dto.Usage {
 	g.report.ExtraInput, g.report.ExtraOutput = second.PromptTokens, second.CompletionTokens
+	g.report.Calls = [2]*dto.Usage{first, second}
+	return combineGeminiUsage(first, second)
+}
+
+func combineGeminiUsage(first, second *dto.Usage) *dto.Usage {
 	combined := dto.GeminiUsageMetadata{}
 	estimated := false
 	for _, u := range []*dto.Usage{first, second} {
@@ -327,27 +361,6 @@ func stopAt(s string, stops []string, final bool) (output, pending string, hit b
 		return s[:end], "", true
 	}
 	return s[:end-hold], s[end-hold:], false
-}
-
-// Limit overlap detection to a short UTF-8 aligned tail. A one-character
-// match alone is usually punctuation, not evidence that a sentence repeated.
-func trimRepeatedPrefix(previous, next string, final bool) (string, bool) {
-	if len(previous) > 512 {
-		previous = previous[len(previous)-512:]
-	}
-	for i := range previous {
-		suffix := previous[i:]
-		if !utf8.RuneStart(suffix[0]) {
-			continue
-		}
-		if !final && len(suffix) > len(next) && strings.HasPrefix(suffix, next) {
-			return next, true
-		}
-		if strings.HasPrefix(next, suffix) && utf8.RuneCountInString(suffix) > 1 {
-			return next[len(suffix):], false
-		}
-	}
-	return next, false
 }
 
 // Only modify the plain text parts. Native requests keep the surrounding
@@ -421,7 +434,12 @@ func (g *textRecovery) adjustJSON(c *gin.Context, body []byte, original *dto.Gem
 		newText, _ = trimRepeatedPrefix(text, newText, true)
 	}
 	if strings.TrimSpace(newText) == "" {
-		return body, total
+		// A model may advance its checkpoint while still thinking. Keep the
+		// original visible text but return the latest resumable response.
+		if len(tail.token) == 0 || (tail.reason != "CONTINUATION" && tail.reason != "MAX_TOKENS") {
+			return body, total
+		}
+		newText = ""
 	}
 	if g.report.Action == "retry" {
 		text = ""
@@ -442,4 +460,12 @@ func (g *textRecovery) adjustJSON(c *gin.Context, body []byte, original *dto.Gem
 		g.report.Result = "recovered"
 	}
 	return []byte(raw), total
+}
+
+func emptyRetryQuotaError() gin.H {
+	return gin.H{"error": gin.H{
+		"code":    types.ErrorCodeInsufficientUserQuota,
+		"type":    "insufficient_quota",
+		"message": "Insufficient quota to retry an empty Gemini response",
+	}}
 }

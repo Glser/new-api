@@ -39,6 +39,7 @@ import { Switch } from '@/components/ui/switch'
 
 import {
   SettingsForm,
+  SettingsSwitchField,
   SettingsSwitchContent,
   SettingsControlGroup,
   SettingsSwitchItem,
@@ -56,6 +57,7 @@ import {
 const schema = z.object({
   gemini: z.object({
     anti_truncation_groups: z.array(z.string().min(1)),
+    recover_incomplete_stop_enabled: z.boolean(),
     safety_settings: z.string().superRefine((value, ctx) => {
       const result = validateJsonString(value)
       if (!result.valid) {
@@ -103,6 +105,7 @@ type GeminiSettingsFormInput = z.input<typeof schema>
 
 type FlatGeminiSettings = {
   'gemini.anti_truncation_groups': string
+  'gemini.recover_incomplete_stop_enabled': boolean
   'gemini.safety_settings': string
   'gemini.version_settings': string
   'gemini.supported_imagine_models': string
@@ -132,6 +135,8 @@ export function GeminiSettingsCard({
       .map((name) => ({ label: name, value: name }))
   }, [groupRatio])
   const normalizedDefaultsRef = useRef<FlatGeminiSettings>({
+    'gemini.recover_incomplete_stop_enabled':
+      defaultValues.gemini.recover_incomplete_stop_enabled,
     'gemini.anti_truncation_groups': JSON.stringify(
       defaultValues.gemini.anti_truncation_groups
     ),
@@ -160,6 +165,8 @@ export function GeminiSettingsCard({
   ): GeminiSettingsFormInput => ({
     gemini: {
       anti_truncation_groups: values.gemini.anti_truncation_groups,
+      recover_incomplete_stop_enabled:
+        values.gemini.recover_incomplete_stop_enabled,
       safety_settings: formatJsonForTextarea(values.gemini.safety_settings),
       version_settings: formatJsonForTextarea(values.gemini.version_settings),
       supported_imagine_models: formatJsonForTextarea(
@@ -186,6 +193,8 @@ export function GeminiSettingsCard({
 
   useEffect(() => {
     normalizedDefaultsRef.current = {
+      'gemini.recover_incomplete_stop_enabled':
+        defaultValues.gemini.recover_incomplete_stop_enabled,
       'gemini.anti_truncation_groups': JSON.stringify(
         defaultValues.gemini.anti_truncation_groups
       ),
@@ -216,6 +225,8 @@ export function GeminiSettingsCard({
 
   const onSubmit = async (values: GeminiSettingsFormValues) => {
     const normalized: FlatGeminiSettings = {
+      'gemini.recover_incomplete_stop_enabled':
+        values.gemini.recover_incomplete_stop_enabled,
       'gemini.anti_truncation_groups': JSON.stringify(
         values.gemini.anti_truncation_groups
       ),
@@ -288,6 +299,22 @@ export function GeminiSettingsCard({
                 </FormDescription>
                 <FormMessage />
               </FormItem>
+            )}
+          />
+
+          <FormField
+            control={form.control}
+            name='gemini.recover_incomplete_stop_enabled'
+            render={({ field }) => (
+              <SettingsSwitchField
+                controlId='gemini-recover-incomplete-stop'
+                checked={field.value}
+                onCheckedChange={field.onChange}
+                label={t('Continue replies that stop mid-sentence')}
+                description={t(
+                  'For selected groups, try one paid continuation if Gemini reports STOP but the sentence appears unfinished. Skips requests with stop sequences.'
+                )}
+              />
             )}
           />
 

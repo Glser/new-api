@@ -25,6 +25,7 @@ var validGeminiSafetySettings = map[string]struct{}{
 // GeminiSettings defines Gemini model configuration. 注意bool要以enabled结尾才可以生效编辑
 type GeminiSettings struct {
 	AntiTruncationGroups                  []string          `json:"anti_truncation_groups"`
+	RecoverIncompleteStopEnabled          bool              `json:"recover_incomplete_stop_enabled"`
 	SafetySettings                        map[string]string `json:"safety_settings"`
 	VersionSettings                       map[string]string `json:"version_settings"`
 	SupportedImagineModels                []string          `json:"supported_imagine_models"`
@@ -74,12 +75,20 @@ func GetGeminiSettings() *GeminiSettings {
 
 // Match the resolved route, not the user's membership or the literal auto group.
 func GeminiAntiTruncationEnabled(group string) bool {
+	enabled, _ := GeminiRecoverySettings(group)
+	return enabled
+}
+
+// Snapshot both settings together so a change during a stream can't alter
+// how its terminal frame is handled.
+func GeminiRecoverySettings(group string) (enabled, recoverStop bool) {
 	if group == "" || group == "auto" {
-		return false
+		return false, false
 	}
 	common.OptionMapRWMutex.RLock()
 	defer common.OptionMapRWMutex.RUnlock()
-	return slices.Contains(geminiSettings.AntiTruncationGroups, group)
+	enabled = slices.Contains(geminiSettings.AntiTruncationGroups, group)
+	return enabled, enabled && geminiSettings.RecoverIncompleteStopEnabled
 }
 
 func ValidateGeminiAntiTruncationGroups(value string) error {

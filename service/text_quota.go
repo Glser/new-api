@@ -397,6 +397,43 @@ func usageSemanticFromUsage(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) 
 	return "openai"
 }
 
+// The client sees one reply, but each Gemini call has its own context length.
+// Price token usage per call using the same frozen expression and group. A
+// fixed price, a reservation fallback and tool surcharges apply only once.
+func tryTieredTextSettle(info *relaycommon.RelayInfo, usage *dto.Usage, claude bool, usedVars map[string]bool) (bool, int, *billingexpr.TieredResult) {
+	recovery := info.GeminiRecovery
+	if recovery == nil || !ValidUsage(recovery.Calls[0]) || !ValidUsage(recovery.Calls[1]) {
+		return TryTieredSettle(info, BuildTieredTokenParams(usage, claude, usedVars))
+	}
+	price := func(call *dto.Usage) (bool, int, *billingexpr.TieredResult) {
+		return TryTieredSettle(info, BuildTieredTokenParams(effectiveBillingUsage(call), false, usedVars))
+	}
+	ok, quota, first := price(recovery.Calls[0])
+	if !ok || first == nil || first.BillingUnit == billingexpr.BillingUnitRequest {
+		return ok, quota, first
+	}
+	_, fallback, second := price(recovery.Calls[1])
+	if second == nil {
+		return true, fallback, nil
+	}
+	if second.BillingUnit == billingexpr.BillingUnitRequest {
+		return true, quota, first
+	}
+	recovery.Tiers = []string{first.MatchedTier, second.MatchedTier}
+	if first.MatchedTier != second.MatchedTier {
+		first.MatchedTier += " + " + second.MatchedTier
+	}
+	first.CrossedTier = first.CrossedTier || second.CrossedTier
+	first.ActualQuotaBeforeGroup += second.ActualQuotaBeforeGroup
+	first.ActualQuotaAfterGroup, first.Clamp = common.QuotaRoundChecked(first.ActualQuotaBeforeGroup * info.TieredBillingSnapshot.GroupRatio)
+	noteQuotaClamp(info, first.Clamp)
+	if first.BillingTokens != nil {
+		tokens := BuildTieredTokenParams(usage, false, usedVars)
+		first.BillingTokens = &tokens
+	}
+	return true, first.ActualQuotaAfterGroup, first
+}
+
 func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []*common.Message) {
 	originUsage := usage
 	billingUsage := effectiveBillingUsage(usage)
@@ -411,7 +448,6 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	summary := calculateTextQuotaSummary(ctx, relayInfo, billingUsage)
 
 	var tieredResult *billingexpr.TieredResult
-	var tieredTokens billingexpr.TokenParams
 	tieredBillingApplied := false
 	snap := relayInfo.TieredBillingSnapshot
 	// Providers normally estimate missing usage before settlement. Preserve the
@@ -425,8 +461,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		if snap := relayInfo.TieredBillingSnapshot; snap != nil {
 			tieredUsedVars = billingexpr.UsedVarsByHash(snap.ExprString, snap.ExprHash)
 		}
-		tieredTokens = BuildTieredTokenParams(billingUsage, summary.IsClaudeUsageSemantic, tieredUsedVars)
-		tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, tieredTokens)
+		tieredOk, tieredQuota, tieredRes := tryTieredTextSettle(relayInfo, billingUsage, summary.IsClaudeUsageSemantic, tieredUsedVars)
 		if tieredOk {
 			tieredBillingApplied = true
 			tieredResult = tieredRes

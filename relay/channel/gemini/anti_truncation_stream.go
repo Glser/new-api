@@ -31,6 +31,8 @@ type recoveryStream struct {
 	sentTerminal bool
 	writeFailed  bool
 	firstUsage   *dto.Usage
+	currentUsage *dto.Usage
+	addedText    bool
 }
 
 func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, emit geminiEmit) (*dto.Usage, *types.NewAPIError) {
@@ -86,7 +88,9 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			}
 		}
 	}
-	if s.deferred != "" && s.leg.reason != "STOP" {
+	// A suspected mid-sentence STOP is still a valid original response if
+	// the budget or an upstream failure prevents the optional continuation.
+	if s.deferred != "" && (s.leg.reason != "STOP" || strings.TrimSpace(s.leg.text.String()) != "") {
 		if s.pending != "" {
 			s.deferred = replaceVisible(s.deferred, s.deferredText+s.pending)
 		}
@@ -108,6 +112,11 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		if text != "" {
 			s.send(replaceVisible(`{"candidates":[{"index":0,"content":{"role":"model"}}]}`, text), nil)
 		}
+	}
+	if guard.report.Action == "retry" && guard.report.Result == "quota_denied" {
+		info.StreamStatus.MarkFailed(string(types.ErrorCodeInsufficientUserQuota), "insufficient_quota", http.StatusForbidden)
+		_ = helper.ObjectData(c, emptyRetryQuotaError())
+		return usage, nil
 	}
 	info.StreamStatus.MarkFailed("incomplete_response", "upstream_error", http.StatusBadGateway)
 	if guard.report.Result != "quota_denied" {
@@ -131,6 +140,10 @@ func (s *recoveryStream) send(raw string, frame *dto.GeminiChatResponse) bool {
 		frame.UsageMetadata = dto.GeminiUsageMetadata{}
 		if len(frame.Candidates) == 1 {
 			candidate := &frame.Candidates[0]
+			// Intermediate Gemini frames have no Chat finish reason.
+			if reason := candidate.FinishReason; reason != nil && (*reason == "" || *reason == "FINISH_REASON_UNSPECIFIED") {
+				candidate.FinishReason = nil
+			}
 			var thoughts, plain []dto.GeminiPart
 			for _, p := range candidate.Content.Parts {
 				if p.Thought {
@@ -147,9 +160,10 @@ func (s *recoveryStream) send(raw string, frame *dto.GeminiChatResponse) bool {
 				candidate.Content.Parts = plain
 			}
 		}
-	} else if s.firstUsage != nil && frame.HasUsageMetadata {
-		extra := buildUsageFromGeminiMetadata(&frame.UsageMetadata, 0)
-		total := s.sumUsage(s.firstUsage, &extra)
+	} else if s.firstUsage != nil && s.currentUsage != nil && frame.HasUsageMetadata {
+		// Use the complete snapshot even if the current frame contains only
+		// the output count, or was rewritten to remove an overlapping prefix.
+		total := combineGeminiUsage(s.firstUsage, s.currentUsage)
 		if total.BillingUsage != nil {
 			raw, _ = sjson.Set(raw, "usageMetadata", total.BillingUsage.GeminiUsageMetadata)
 		}
@@ -193,12 +207,20 @@ func (s *recoveryStream) frame(raw string, frame *dto.GeminiChatResponse, sr *he
 		text, wait = trimRepeatedPrefix(s.previous, s.overlap+text, s.leg.reason != "")
 		if wait {
 			s.overlap = text
-			return true
+			// Wait on visible text only. Thoughts, signatures and native
+			// metadata still belong to this frame.
+			if original != "" {
+				return s.send(replaceVisible(raw, ""), nil)
+			}
+			return s.send(raw, frame)
 		}
 		s.previous, s.overlap = "", ""
 	}
 	terminal := s.leg.reason != ""
 	deferEnd := terminal && s.firstUsage == nil && s.action(s.leg, 0) != ""
+	if s.firstUsage != nil && strings.TrimSpace(text) != "" {
+		s.addedText = true
+	}
 	var hit bool
 	text, s.pending, hit = stopAt(s.pending+text, s.stops, terminal && !deferEnd)
 	if text != original {
@@ -217,9 +239,11 @@ func (s *recoveryStream) frame(raw string, frame *dto.GeminiChatResponse, sr *he
 		s.deferredText = text
 		return true
 	} else if terminal {
-		if s.leg.reason == "STOP" && len(s.stops) == 0 && strings.TrimSpace(s.leg.text.String()) == "" {
-			// An empty retry isn't a successful terminal.
-			return true
+		if s.leg.reason == "STOP" && s.firstUsage != nil && !s.addedText {
+			// An empty or entirely echoed continuation made no progress.
+			// Preserve any buffered suffix and thoughts without claiming STOP.
+			raw, _ = sjson.Delete(raw, "candidates.0.finishReason")
+			return s.send(raw, nil)
 		}
 		s.sentTerminal = true
 	}

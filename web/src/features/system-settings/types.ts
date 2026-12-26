@@ -230,6 +230,7 @@ export type ModelSettings = {
   'general_setting.ping_interval_seconds': number
   'general_setting.model_square_usd_price_prefixes': string
   'gemini.anti_truncation_groups': string
+  'gemini.recover_incomplete_stop_enabled': boolean
   'gemini.safety_settings': string
   'gemini.version_settings': string
   'gemini.supported_imagine_models': string

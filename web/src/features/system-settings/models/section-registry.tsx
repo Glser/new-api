@@ -125,6 +125,8 @@ const MODELS_SECTIONS = [
                   settings['gemini.anti_truncation_groups'],
                   { fallback: [] }
                 ),
+                recover_incomplete_stop_enabled:
+                  settings['gemini.recover_incomplete_stop_enabled'],
                 safety_settings: settings['gemini.safety_settings'],
                 version_settings: settings['gemini.version_settings'],
                 supported_imagine_models:

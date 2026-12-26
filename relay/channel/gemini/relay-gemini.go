@@ -34,6 +34,39 @@ func buildUsageFromGeminiMetadata(metadata *dto.GeminiUsageMetadata, fallbackPro
 	return *usage
 }
 
+// Resolve partial metadata per generation. Once the two calls are combined,
+// it is no longer possible to tell which side omitted a token count. Leave
+// cumulative stream snapshots untouched so later frames can refine them.
+func generationUsage(info *relaycommon.RelayInfo, metadata *dto.GeminiUsageMetadata) dto.Usage {
+	fallback := info.GetEstimatePromptTokens()
+	if info.GeminiRecovery == nil {
+		return buildUsageFromGeminiMetadata(metadata, fallback)
+	}
+	m := *metadata
+	estimated := false
+	if m.PromptTokenCount == 0 && m.ToolUsePromptTokenCount == 0 {
+		if m.CandidatesTokenCount > 0 && m.TotalTokenCount > 0 {
+			m.PromptTokenCount = max(0, m.TotalTokenCount-m.CandidatesTokenCount-m.ThoughtsTokenCount)
+		} else if fallback > 0 {
+			m.PromptTokenCount = fallback
+			if m.TotalTokenCount > 0 {
+				m.PromptTokenCount = min(fallback, max(0, m.TotalTokenCount-m.ThoughtsTokenCount))
+			}
+			estimated = true
+		}
+	}
+	input := m.PromptTokenCount + m.ToolUsePromptTokenCount
+	if m.CandidatesTokenCount == 0 {
+		m.CandidatesTokenCount = max(0, m.TotalTokenCount-input-m.ThoughtsTokenCount)
+	}
+	m.TotalTokenCount = max(m.TotalTokenCount, input+m.CandidatesTokenCount+m.ThoughtsTokenCount)
+	usage := buildUsageFromGeminiMetadata(&m, 0)
+	if estimated && usage.BillingUsage != nil {
+		usage.BillingUsage.Estimated = true
+	}
+	return usage
+}
+
 func attachEstimatedGeminiBillingUsage(usage *dto.Usage) *dto.Usage {
 	if usage != nil && usage.BillingUsage == nil {
 		usage.BillingUsage = dto.NewEstimatedGeminiChatBillingUsage(usage)
@@ -150,11 +183,16 @@ func countGeminiBillableFunctionCalls(info *relaycommon.RelayInfo, response *dto
 func buildUsageFromGeminiResponse(c *gin.Context, info *relaycommon.RelayInfo, response *dto.GeminiChatResponse) dto.Usage {
 	metadata := response.GetUsageMetadata()
 	if dto.HasGeminiUsageMetadataTokens(metadata) {
-		usage := buildUsageFromGeminiMetadata(metadata, info.GetEstimatePromptTokens())
+		usage := generationUsage(info, metadata)
 		patchGeminiZeroCompletionUsage(c, info, &usage, geminiResponseUsageText(response), geminiResponseInlineImageCount(response))
 		return usage
 	}
-	usage := service.ResponseText2Usage(c, geminiResponseUsageText(response), info.UpstreamModelName, info.GetEstimatePromptTokens())
+	text := geminiResponseUsageText(response)
+	if info.GeminiRecovery != nil && text == "" && geminiResponseInlineImageCount(response) == 0 {
+		// An empty/error envelope alone is not evidence of a billable generation.
+		return dto.Usage{}
+	}
+	usage := service.ResponseText2Usage(c, text, info.UpstreamModelName, info.GetEstimatePromptTokens())
 	attachEstimatedGeminiBillingUsage(usage)
 	return *usage
 }
@@ -257,8 +295,11 @@ func scanGeminiStream(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		// 更新使用量统计
 		if metadata := geminiResponse.GetUsageMetadata(); dto.HasGeminiUsageMetadataTokens(metadata) {
 			accumulatedUsageMetadata = dto.MergeGeminiUsageMetadataNonZero(accumulatedUsageMetadata, metadata)
-			mappedUsage := buildUsageFromGeminiMetadata(accumulatedUsageMetadata, info.GetEstimatePromptTokens())
+			mappedUsage := generationUsage(info, accumulatedUsageMetadata)
 			*usage = mappedUsage
+			if recovery != nil && recovery.firstUsage != nil {
+				recovery.currentUsage = usage
+			}
 			hasBillableUsageMetadata = true
 		}
 
@@ -280,7 +321,7 @@ func scanGeminiStream(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	info.StreamStatus.RequireTerminal()
 
 	if !hasBillableUsageMetadata {
-		if info.ReceivedResponseCount > receivedBefore {
+		if info.ReceivedResponseCount > receivedBefore && (recovery == nil || responseText.Len() > 0 || imageCount > 0) {
 			usage = service.ResponseText2Usage(c, responseText.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
 		} else {
 			usage = &dto.Usage{}
@@ -452,11 +493,13 @@ func readGeminiReply(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Res
 	if err = common.Unmarshal(body, reply); err != nil {
 		return nil, nil, nil, err
 	}
-	usage := buildUsageFromGeminiResponse(c, info, reply)
+	firstUsage := buildUsageFromGeminiResponse(c, info, reply)
+	usage := &firstUsage
 	if guard != nil {
-		adjusted, combined := guard.adjustJSON(c, body, reply, &usage)
+		adjusted, combined := guard.adjustJSON(c, body, reply, usage)
 		if combined != nil {
-			usage = *combined
+			// Keep the first usage intact for independent tier selection.
+			usage = combined
 			body = adjusted
 			if err = common.Unmarshal(body, reply); err != nil {
 				return nil, nil, nil, err
@@ -468,12 +511,16 @@ func readGeminiReply(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Res
 				}
 			}
 		}
+		if guard.report.Action == "retry" && guard.report.Result == "quota_denied" {
+			c.JSON(http.StatusForbidden, emptyRetryQuotaError())
+			return nil, nil, usage, nil
+		}
 		if guard.report.Action == "retry" && guard.report.Result == "failed" {
 			// Keep the usage for settlement but do not report a second empty
 			// answer as success or enter the outer channel retry loop.
 			guard.report.Result = "empty"
 			c.JSON(http.StatusBadGateway, gin.H{"error": gin.H{"code": "empty_response", "type": "upstream_error", "message": "Gemini returned no text after retry"}})
-			return nil, nil, &usage, nil
+			return nil, nil, usage, nil
 		}
 	}
 	info.ObserveResponseModel(ojson.GetBytes(body, "modelVersion").Str)
@@ -481,7 +528,7 @@ func readGeminiReply(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Res
 	grounding.observe(reply)
 	grounding.commit(info)
 	countGeminiBillableFunctionCalls(info, reply)
-	return body, reply, &usage, nil
+	return body, reply, usage, nil
 }
 
 func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {

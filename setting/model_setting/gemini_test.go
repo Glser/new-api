@@ -3,6 +3,7 @@ package model_setting
 import (
 	"testing"
 
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -111,4 +112,24 @@ func TestGeminiAntiTruncationGroups(t *testing.T) {
 	require.True(t, GeminiAntiTruncationEnabled("Gemini【角色扮演】"))
 	require.False(t, GeminiAntiTruncationEnabled("gemini【角色扮演】"))
 	require.False(t, GeminiAntiTruncationEnabled("auto"))
+}
+
+func TestGeminiIncompleteStopSetting(t *testing.T) {
+	old := geminiSettings
+	t.Cleanup(func() { geminiSettings = old })
+	const key = "recover_incomplete_stop_enabled"
+	defaults, err := config.ConfigToMap(&defaultGeminiSettings)
+	require.NoError(t, err)
+	require.Equal(t, "false", defaults[key])
+	require.NoError(t, config.UpdateConfigFromMap(&geminiSettings, map[string]string{
+		"anti_truncation_groups": `["selected"]`, key: "true",
+	}))
+	enabled, recoverStop := GeminiRecoverySettings("selected")
+	require.True(t, enabled)
+	require.True(t, recoverStop)
+	for _, group := range []string{"", "auto", "other"} {
+		enabled, recoverStop = GeminiRecoverySettings(group)
+		require.False(t, enabled)
+		require.False(t, recoverStop)
+	}
 }
