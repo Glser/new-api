@@ -2624,7 +2624,7 @@ func validateLocalizedTextNamed(text LocalizedText, subject string, maxRunes int
 
 // canonicalLocaleTag applies BCP-47 case conventions so lookups can use
 // exact matching: language lowercase, 2-letter region uppercase, 4-letter
-// script title case (zh-tw -> zh-TW, EN -> en, zh-hans -> zh-Hans).
+// script title case (zh-cn -> zh-CN, EN -> en, zh-hans -> zh-Hans).
 func canonicalLocaleTag(tag string) string {
 	parts := strings.Split(tag, "-")
 	parts[0] = strings.ToLower(parts[0])

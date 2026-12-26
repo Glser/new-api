@@ -265,7 +265,7 @@ function AgentCardItem({ item }: { item: AgentItem }) {
             rel='noopener noreferrer'
             className='text-foreground/80 hover:text-foreground inline-flex shrink-0 items-center gap-1 text-[11px] font-medium'
           >
-            <span>{t('查看教程')}</span>
+            <span>{t('View tutorial')}</span>
             <ArrowUpRight className='text-muted-foreground size-3' />
           </a>
         )}
@@ -607,7 +607,10 @@ function ModelCardItem(props: { item: ModelCardData }) {
   )
 }
 
-export function AuthSplitLayout(props: { children: ReactNode; pathname: string }) {
+export function AuthSplitLayout(props: {
+  children: ReactNode
+  pathname: string
+}) {
   const { t } = useTranslation()
   const { status } = useStatus()
   // 1. 动态读取后台配置的 agents (来自 /api/status 中的 agents 字段)
@@ -647,7 +650,7 @@ export function AuthSplitLayout(props: { children: ReactNode; pathname: string }
       const tags = parseModelTags(model.tags).filter(
         (t) => t.toLowerCase() !== 'featured'
       )
-      const tag = tags[0] || t('精选')
+      const tag = tags[0] || t('Featured')
       const specs = tags.slice(1)
 
       const theme = BADGE_THEMES[idx % BADGE_THEMES.length]
@@ -661,7 +664,9 @@ export function AuthSplitLayout(props: { children: ReactNode; pathname: string }
         specs,
         badgeColor: theme.badge,
         theme,
-        description: model.description || t('高可用分布式模型路由与负载均衡'),
+        description:
+          model.description ||
+          t('Highly available distributed model routing and load balancing'),
         rawModel: {
           ...model,
           group_ratio: pricingData?.group_ratio || model.group_ratio,
@@ -696,7 +701,7 @@ export function AuthSplitLayout(props: { children: ReactNode; pathname: string }
               <div className='relative h-[670px] w-full overflow-hidden'>
                 <div className='text-muted-foreground mb-3 flex items-center gap-1.5 px-1 text-xs font-semibold tracking-wider uppercase'>
                   <Bot className='text-muted-foreground size-3.5' />
-                  <span>{t('Agent 智能体工具')}</span>
+                  <span>{t('Agent tools')}</span>
                 </div>
                 <motion.div
                   className='flex flex-col'
@@ -719,7 +724,7 @@ export function AuthSplitLayout(props: { children: ReactNode; pathname: string }
               <div className='relative h-[670px] w-full overflow-hidden'>
                 <div className='text-muted-foreground mb-3 flex items-center gap-1.5 px-1 text-xs font-semibold tracking-wider uppercase'>
                   <Sparkles className='size-3.5 text-amber-500' />
-                  <span>{t('精选推荐模型')}</span>
+                  <span>{t('Featured models')}</span>
                 </div>
                 <motion.div
                   className='flex flex-col'

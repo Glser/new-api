@@ -141,7 +141,7 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 	noteQuotaClamp(relayInfo, clamp)
 
 	if userQuota < quota {
-		return 0, fmt.Errorf("user quota is not enough, user quota: %s, need quota: %s", logger.FormatQuota(userQuota), logger.FormatQuota(quota))
+		return 0, walletQuotaError(i18n.StatedLang(ctx), &userQuota, quota)
 	}
 
 	if !token.UnlimitedQuota && token.RemainQuota < quota {

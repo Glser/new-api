@@ -643,6 +643,30 @@ func TestManageUserQuotaCacheUsesCommittedIntegerDifference(t *testing.T) {
 	}
 }
 
+func TestUpdateSelfLanguagePreference(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	user := model.User{Username: "language-owner", Status: common.UserStatusEnabled, AffCode: "language-owner"}
+	user.SetSetting(dto.UserSetting{BillingPreference: "wallet_only"})
+	require.NoError(t, db.Create(&user).Error)
+	for _, tc := range []struct{ input, want string }{
+		{"zh-CN", "zhCN"}, {"en-US", "en"}, {"zhTW", "zhCN"}, {"unknown", "en"}, {"", ""},
+	} {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		body, err := common.Marshal(map[string]string{"language": tc.input})
+		require.NoError(t, err)
+		c.Request = httptest.NewRequest(http.MethodPut, "/api/user/self", strings.NewReader(string(body)))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set("id", user.Id)
+		UpdateSelf(c)
+		require.Contains(t, recorder.Body.String(), `"success":true`)
+		var saved model.User
+		require.NoError(t, db.First(&saved, user.Id).Error)
+		assert.Equal(t, tc.want, saved.GetSetting().Language)
+		assert.Equal(t, "wallet_only", saved.GetSetting().BillingPreference)
+	}
+}
+
 // Saving notification settings starts from what the user stored: fields the
 // form does not manage stay, and switches an older client leaves out keep
 // their stored values. Only administrators change the channel and upstream

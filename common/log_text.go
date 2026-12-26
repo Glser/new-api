@@ -3,7 +3,6 @@ package common
 import (
 	_ "embed"
 	"fmt"
-	"strings"
 )
 
 // Server log lines are English. logTextZhCN holds the Chinese text of the
@@ -15,11 +14,10 @@ var logTextZhCN []byte
 // logTexts is the translation table DEFAULT_LANGUAGE selected; nil prints English.
 var logTexts map[string]string
 
-// SetLogLanguage selects the language of server log lines. A language that
-// starts with "zh" prints the Chinese text; anything else prints English.
+// SetLogLanguage uses the same Chinese language tags as the API.
 func SetLogLanguage(language string) {
 	logTexts = nil
-	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(language)), "zh") {
+	if MatchLanguage(language) != LangZhCN {
 		return
 	}
 	_ = Unmarshal(logTextZhCN, &logTexts)

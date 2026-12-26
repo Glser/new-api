@@ -772,7 +772,12 @@ func executeTaskSubmissionWith(
 		if reserveErr := relayInfo.Billing.Reserve(result.Quota); reserveErr != nil {
 			common.SysError(common.LogText("reserve adjusted task billing error: %s", reserveErr.Error()))
 			if !c.Writer.Written() {
-				taskErr = service.TaskErrorWrapperLocal(errors.New("insufficient quota for adjusted task cost"), string(types.ErrorCodeInsufficientUserQuota), http.StatusForbidden)
+				publicErr := errors.New("insufficient quota for adjusted task cost")
+				var walletErr *service.WalletBalanceError
+				if errors.As(reserveErr, &walletErr) {
+					publicErr = walletErr
+				}
+				taskErr = service.TaskErrorWrapperLocal(publicErr, string(types.ErrorCodeInsufficientUserQuota), http.StatusForbidden)
 				diagnostics.failed("reserve", "insufficient_quota", taskErr, false)
 				return nil, taskErr
 			}

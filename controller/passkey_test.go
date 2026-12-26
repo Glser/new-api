@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
@@ -677,7 +678,7 @@ func TestPasskeyDomainErrorsReturnMessageKeys(t *testing.T) {
 		unavailable = "This Passkey domain is not available on this website. Use its original website or another verification method."
 		removal     = "Review the affected Passkeys and confirm the domain removal. If the settings or impact have changed, confirmation is required again."
 	)
-	for _, language := range []string{"zh-CN", "zh-TW", "en"} {
+	for _, language := range i18n.SupportedLanguages() {
 		t.Run(language, func(t *testing.T) {
 			for _, request := range []struct {
 				path, body, code, message string

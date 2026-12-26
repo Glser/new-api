@@ -1841,29 +1841,15 @@ func stringMapMember(object map[string]any, name, subject string) (map[string]st
 	return values, nil
 }
 
-// Text returns the text for lang: its own locale, then the bare language,
-// then the first regional locale of that language in sorted order, then en.
+// Text only displays Simplified Chinese or English. Third-party plugin
+// metadata may contain other translations, which stay available on the wire.
 func (t LocalizedText) Text(lang string) string {
-	language, _, _ := strings.Cut(lang, "-")
-	bare, regional := "", ""
-	for locale := range t {
-		if strings.EqualFold(locale, lang) {
-			return t[locale]
+	if common.MatchLanguage(lang) == common.LangZhCN {
+		for _, key := range []string{"zh-CN", "zh", "zh-Hans", "zh-Hans-CN", "zhCN"} {
+			if text := t[key]; text != "" {
+				return text
+			}
 		}
-		prefix, _, hasRegion := strings.Cut(locale, "-")
-		switch {
-		case language == "" || !strings.EqualFold(prefix, language):
-		case !hasRegion:
-			bare = locale
-		case regional == "" || locale < regional:
-			regional = locale
-		}
-	}
-	if bare != "" {
-		return t[bare]
-	}
-	if regional != "" {
-		return t[regional]
 	}
 	return t["en"]
 }

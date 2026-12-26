@@ -387,9 +387,6 @@ func runScheduledPlugin(ctx context.Context, channel *model.Channel, plugin *jsp
 			if lang == "" {
 				lang = common.DefaultLanguage
 			}
-			if strings.HasPrefix(strings.ToLower(lang), "zh") {
-				lang = i18n.ParseAcceptLanguage(lang)
-			}
 			return i18n.Translate(lang, i18n.MsgChannelNotifyScheduledSubject, map[string]any{"Name": stored.Name, "Id": stored.Id}), result.Notify.Text(lang)
 		})
 	}

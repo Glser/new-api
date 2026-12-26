@@ -1,7 +1,7 @@
 ---
 name: i18n-translate
 description: >-
-  Complete and maintain frontend i18n translations for this project. Covers
+  Maintain the project's Simplified Chinese and English language rules and frontend translations. Covers
   finding missing translation keys, detecting untranslated entries, and adding
   translations for the two supported locales (en, zh). Use for any
   task involving frontend locale files, missing translation keys, untranslated
@@ -13,7 +13,13 @@ description: >-
   translating, adding locale keys, or editing frontend i18n files.
 ---
 
-# Frontend i18n Translation Workflow
+# Project languages and frontend translation workflow
+
+## Project language policy
+
+- Support only Simplified Chinese and English across the console, API, emails, and bundled plugins. Do not add new locale catalogs, menu options, or fallback languages.
+- Map legacy Chinese preferences to Simplified Chinese. Keep unset preferences empty. Follow `docs/translation-glossary.md` for precedence and codes.
+- Backend translations live in `i18n/locales/zh-CN.yaml` and `i18n/locales/en.yaml`. Update the pair together and run `go test ./i18n`. The JSON workflow below applies to the frontend only.
 
 ## Mandatory Preflight
 
@@ -46,7 +52,7 @@ Do not skip this workflow because the fix is "just one key".
 ## Overview
 
 - This project supports exactly two UI languages: English (`en`) and Simplified Chinese (`zh` / `zhCN`).
-- Do not add `zh-TW`, `fr`, `ja`, `ru`, `vi`, or any other locale files.
+- Only `zh.json` and `en.json` are permitted. The sync script rejects additional catalogs.
 - Locale files: `web/src/i18n/locales/{en,zh}.json`
 - Format: flat JSON under `"translation"` key, keys are English source strings
 - Base locale: `en.json` (most keys); `zh.json` is the Chinese UI copy

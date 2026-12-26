@@ -1227,11 +1227,11 @@ func TestLocalizedTextFallbackIsDeterministic(t *testing.T) {
 		lang string
 		want string
 	}{
-		{name: "exact locale ignores case", text: LocalizedText{"en": "en", "zh": "zh", "zh-TW": "zh-TW"}, lang: "zh-tw", want: "zh-TW"},
-		{name: "bare language beats regional locales", text: LocalizedText{"en": "en", "zh": "zh", "zh-TW": "zh-TW"}, lang: "zh-CN", want: "zh"},
-		{name: "first regional locale in sorted order", text: LocalizedText{"en": "en", "zh-TW": "zh-TW", "zh-CN": "zh-CN"}, lang: "zh-SG", want: "zh-CN"},
-		{name: "bare request picks a regional locale", text: LocalizedText{"en": "en", "zh-TW": "zh-TW", "zh-CN": "zh-CN"}, lang: "zh", want: "zh-CN"},
-		{name: "other language falls back to en", text: LocalizedText{"en": "en", "ja": "ja"}, lang: "fr-FR", want: "en"},
+		{name: "canonical Chinese first", text: LocalizedText{"en": "en", "zh": "zh", "zh-CN": "cn"}, lang: "zh-cn", want: "cn"},
+		{name: "legacy preference uses simplified", text: LocalizedText{"en": "en", "zh": "zh", "zh-TW": "unused"}, lang: "zhTW", want: "zh"},
+		{name: "no unrelated regional fallback", text: LocalizedText{"en": "en", "zh-TW": "unused"}, lang: "zh-CN", want: "en"},
+		{name: "script tag", text: LocalizedText{"en": "en", "zh-Hans": "cn"}, lang: "zhCN", want: "cn"},
+		{name: "unsupported translation never selected", text: LocalizedText{"en": "en", "zz": "unused"}, lang: "zz", want: "en"},
 		{name: "empty language falls back to en", text: LocalizedText{"en": "en", "zh": "zh"}, lang: "", want: "en"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -32,7 +32,7 @@ const SECONDS_FIELD = {
 const INPUT_IMAGES_FIELD = {
   type: "number",
   unit: "count",
-  unitLabel: { en: "image", zh: "张", "zh-TW": "張" },
+  unitLabel: { en: "image", zh: "张" },
   description: { en: "Input image unit price", zh: "输入图片单价" },
 };
 const INPUT_VIDEO_SECONDS_FIELD = {
@@ -570,7 +570,7 @@ function outputResolution(url) {
     const track = videoTrack(url);
     if (!track) return "";
     return Math.min(track.width, track.height) > 480 ? "720p" : "480p";
-  } catch (_error) {
+  } catch (e) {
     return "";
   }
 }

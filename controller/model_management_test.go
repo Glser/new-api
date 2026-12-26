@@ -1068,15 +1068,17 @@ export function parseTaskResult() { return {}; }
 }
 
 func TestMetadataSyncLocaleAndEndpointValidation(t *testing.T) {
-	for _, locale := range []struct{ input, expected string }{{"zh", "zh"}, {"zh-CN", "zh"}, {"en", "en"}, {"ja", "ja"}} {
+	for _, locale := range []struct{ input, expected string }{{"", "zh"}, {"zh", "zh"}, {"zh-CN", "zh"}, {"zhCN", "zh"}, {"en", "en"}, {"en-US", "en"}} {
 		t.Run(locale.input, func(t *testing.T) {
 			normalized, ok := normalizeLocale(locale.input)
 			assert.True(t, ok)
 			assert.Equal(t, locale.expected, normalized)
 		})
 	}
-	_, valid := normalizeLocale("invalid")
-	assert.False(t, valid)
+	for _, locale := range []string{"ja", "invalid"} {
+		_, valid := normalizeLocale(locale)
+		assert.False(t, valid)
+	}
 	for _, endpoint := range []string{`1`, `null`, `{"openai":false}`, `{"openai":{"path":"invalid"}}`} {
 		assert.Error(t, model.ValidateModelEndpoints(endpoint))
 	}

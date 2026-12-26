@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,30 +21,29 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// The web console saves its own language codes (zhCN, zhTW, fr, ...) in the
-// user setting; backend messages must follow them, and languages without a
-// backend locale fall back to English.
 func TestLanguageFromUserSetting(t *testing.T) {
 	require.NoError(t, Init())
+	require.Equal(t, []string{"zh-CN", "en"}, SupportedLanguages())
+	assert.False(t, IsSupported("unknown"))
 	for _, tc := range []struct {
-		saved string
-		want  string
+		saved, want, preference string
 	}{
-		{"zhCN", LangZhCN},
-		{"zhTW", LangZhTW},
-		{"zh-HK", LangZhTW},
-		{"zh_TW", LangZhTW},
-		{"zh_HK", LangZhTW},
-		{"zh-Hant-TW", LangZhTW},
-		{"zh", LangZhCN},
-		{"en", LangEn},
-		{"fr", LangEn},
-		{"ja", LangEn},
+		{"zhCN", LangZhCN, "zhCN"},
+		{"zh", LangZhCN, "zhCN"},
+		{"zh-CN", LangZhCN, "zhCN"},
+		{"zhTW", LangZhCN, "zhCN"},
+		{"zh_HK", LangZhCN, "zhCN"},
+		{"zh-Hant-TW", LangZhCN, "zhCN"},
+		{"en", LangEn, "en"},
+		{"en-US", LangEn, "en"},
+		{"unknown", LangEn, "en"},
+		{"", "", ""},
 	} {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest("GET", "/v1/chat/completions", nil)
 		c.Set(string(constant.ContextKeyUserSetting), dto.UserSetting{Language: tc.saved})
 		assert.Equal(t, tc.want, StatedLang(c), tc.saved)
+		assert.Equal(t, tc.preference, InterfaceLanguage(tc.saved), tc.saved)
 	}
 }
 
@@ -56,7 +56,7 @@ func TestStatedLangLoadsTheUserOnlyWithoutLoadedSettings(t *testing.T) {
 	loads := 0
 	SetUserLangLoader(func(int) string {
 		loads++
-		return "zhTW"
+		return "zhCN"
 	})
 
 	relay, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -69,19 +69,20 @@ func TestStatedLangLoadsTheUserOnlyWithoutLoadedSettings(t *testing.T) {
 	dashboard, _ := gin.CreateTestContext(httptest.NewRecorder())
 	dashboard.Request = httptest.NewRequest("GET", "/api/user/self", nil)
 	dashboard.Set("id", 7)
-	assert.Equal(t, LangZhTW, StatedLang(dashboard))
+	assert.Equal(t, LangZhCN, StatedLang(dashboard))
 	assert.Equal(t, 1, loads)
 }
 
-// A saved language or an Accept-Language header selects the language of a
-// backend message. A reader who states neither gets DEFAULT_LANGUAGE, which is
-// English when unset.
+// Wallet errors have a distinct default only when no language is configured.
 func TestBackendMessageLanguage(t *testing.T) {
 	require.NoError(t, Init())
-	t.Cleanup(func() { common.DefaultLanguage = "" })
-	quota := map[string]any{"Remaining": "$0.10"}
-	const english = "Insufficient user quota, remaining quota: $0.10"
-	const chinese = "用户额度不足, 剩余额度: $0.10"
+	original := common.DefaultLanguage
+	t.Cleanup(func() { common.DefaultLanguage = original })
+	common.DefaultLanguage = ""
+	assert.Equal(t, "Invalid token", Translate("", MsgTokenInvalid))
+	quota := map[string]any{"Remaining": "$0.10", "Link": "https://example.com/wallet"}
+	const english = "Insufficient balance. Your current balance is $0.10. Top up at https://example.com/wallet and try again."
+	const chinese = "余额不足，当前余额为 $0.10。请前往 https://example.com/wallet 充值后重试。"
 	for _, tc := range []struct {
 		name            string
 		defaultLanguage string
@@ -89,13 +90,13 @@ func TestBackendMessageLanguage(t *testing.T) {
 		acceptLanguage  string
 		want            string
 	}{
-		{"nothing stated", "", "", "", english},
-		{"no preference header", "", "", "*", english},
+		{"nothing stated", "", "", "", chinese},
+		{"no preference header", "", "", "*", chinese},
 		{"nothing stated with a Chinese default", "zh-CN", "", "", chinese},
 		{"nothing stated with an English default", "en", "", "", english},
 		{"header wins over the default", "zh-CN", "", "en-US,en;q=0.9", english},
-		{"header in a language without a locale", "zh-CN", "", "fr-FR", english},
-		{"saved language wins over the header", "", "zhTW", "en-US", "使用者額度不足，剩餘額度：$0.10"},
+		{"unsupported language", "zh-CN", "", "unknown", english},
+		{"saved language wins over the header", "", "zhCN", "en-US", chinese},
 		{"saved language", "zh-CN", "en", "", english},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -133,6 +134,10 @@ func TestLocalesRenderEveryKey(t *testing.T) {
 		return true
 	})
 	slices.Sort(declared)
+
+	catalogs, err := filepath.Glob(filepath.Join("locales", "*.yaml"))
+	require.NoError(t, err)
+	require.Equal(t, []string{filepath.Join("locales", "en.yaml"), filepath.Join("locales", "zh-CN.yaml")}, catalogs)
 
 	keysByLang := make(map[string][]string)
 	for _, lang := range SupportedLanguages() {

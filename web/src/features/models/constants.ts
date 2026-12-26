@@ -183,8 +183,7 @@ export const MODEL_FEATURES_TEMPLATE: Record<string, unknown> = {
 
 export function getSyncLocaleOptions(t: TFunction) {
   return [
-    { label: t('Chinese'), value: 'zh' },
+    { label: t('Simplified Chinese'), value: 'zh' },
     { label: t('English'), value: 'en' },
-    { label: t('Japanese'), value: 'ja' },
   ] as const
 }

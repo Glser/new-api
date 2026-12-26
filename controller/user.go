@@ -837,7 +837,7 @@ func UpdateSelf(c *gin.Context) {
 
 		// 更新language字段
 		if langStr, ok := language.(string); ok {
-			currentSetting.Language = langStr
+			currentSetting.Language = i18n.InterfaceLanguage(langStr)
 		}
 
 		if err := model.UpdateUserSetting(user.Id, currentSetting); err != nil {

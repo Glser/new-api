@@ -47,7 +47,7 @@ func InitEnv() {
 		os.Exit(0)
 	}
 
-	DefaultLanguage = os.Getenv("DEFAULT_LANGUAGE")
+	DefaultLanguage = strings.TrimSpace(os.Getenv("DEFAULT_LANGUAGE"))
 	SetLogLanguage(DefaultLanguage)
 
 	if os.Getenv("SESSION_SECRET") != "" {

@@ -28,13 +28,14 @@ const (
 )
 
 func normalizeLocale(locale string) (string, bool) {
-	switch strings.ToLower(strings.TrimSpace(locale)) {
-	case "", "zh", "zh-cn":
+	if strings.TrimSpace(locale) == "" {
 		return "zh", true
-	case "en":
+	}
+	switch common.MatchLanguage(locale) {
+	case common.LangZhCN:
+		return "zh", true
+	case common.LangEn:
 		return "en", true
-	case "ja":
-		return "ja", true
 	default:
 		return "", false
 	}

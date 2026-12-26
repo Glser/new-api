@@ -683,14 +683,14 @@ func TestLocalizedTextContract(t *testing.T) {
 				0,
 				`["model"]`,
 				`description: {en: "Video generation via the vendor API", zh: "通过厂商接口生成视频"},
-				usageSchema: {seconds: {type: "number", unit: "second", description: {en: "Generated media duration.", "zh-TW": "產生的媒體時長"}}},`,
+				usageSchema: {seconds: {type: "number", unit: "second", description: {en: "Generated media duration.", "zh-CN": "生成的媒体时长"}}},`,
 				"",
 			),
 			Options{},
 		)
 		require.NoError(t, err)
 		assert.Equal(t, LocalizedText{"en": "Video generation via the vendor API", "zh": "通过厂商接口生成视频"}, plugin.Meta.Description)
-		assert.Equal(t, LocalizedText{"en": "Generated media duration.", "zh-TW": "產生的媒體時長"}, plugin.Meta.UsageSchema["seconds"].Description)
+		assert.Equal(t, LocalizedText{"en": "Generated media duration.", "zh-CN": "生成的媒体时长"}, plugin.Meta.UsageSchema["seconds"].Description)
 	})
 
 	t.Run("object name keeps its locales and reads en as the name", func(t *testing.T) {
@@ -731,7 +731,7 @@ func TestLocalizedTextContract(t *testing.T) {
 				"localized-text",
 				0,
 				`["model"]`,
-				`description: {EN: "Video generation via the vendor API", "zh-tw": "透過廠商介面產生影片", "zh-hans": "通过厂商接口生成视频"},`,
+				`description: {EN: "Video generation via the vendor API", "zh-cn": "通过厂商接口生成视频", "zh-hans": "通过厂商接口生成视频"},`,
 				"",
 			),
 			Options{},
@@ -739,7 +739,7 @@ func TestLocalizedTextContract(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, LocalizedText{
 			"en":      "Video generation via the vendor API",
-			"zh-TW":   "透過廠商介面產生影片",
+			"zh-CN":   "通过厂商接口生成视频",
 			"zh-Hans": "通过厂商接口生成视频",
 		}, plugin.Meta.Description)
 	})

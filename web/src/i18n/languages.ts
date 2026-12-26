@@ -21,62 +21,21 @@ export const INTERFACE_LANGUAGE_OPTIONS = [
   { code: 'en', label: 'English' },
 ] as const
 
-export function normalizeInterfaceLanguage(value?: string | null): string {
-  if (!value) return 'en'
+export type InterfaceLanguage =
+  (typeof INTERFACE_LANGUAGE_OPTIONS)[number]['code']
 
-  // 繁体与简体合并到 zhCN：项目只保留简体中文与英文两种界面语言，
-  // 其他语言码统一落到英文，避免语言切换器出现无效选项。
-  const normalized = value.trim().replaceAll('_', '-').toLowerCase()
-
-  return normalized === 'zhcn' || normalized.startsWith('zh') ? 'zhCN' : 'en'
+// Browser tags and legacy saved Chinese codes all use the Simplified Chinese
+// catalog. Keep this in sync with common.MatchLanguage on the server.
+export function normalizeInterfaceLanguage(
+  value?: string | null
+): InterfaceLanguage {
+  const base = value?.trim().toLowerCase().split(/[-_]/, 1)[0]
+  return base === 'zh' || base === 'zhcn' || base === 'zhtw' ? 'zhCN' : 'en'
 }
 
-/**
- * Map a browser-detected locale onto the interface language codes this project
- * uses with i18next (`zhCN` / `zhTW`).
- *
- * Browsers report standard BCP-47 tags (`zh-CN`, `zh-TW`, `zh-Hant`, `zh`, ...),
- * but `supportedLngs`/resources use the non-standard camelCase codes, so without
- * this mapping a Chinese browser would never match and fall back to English.
- * Non-Chinese codes are returned unchanged so i18next's own `supportedLngs`
- * matching still applies (e.g. `fr-FR` -> `fr`, `ja` -> `ja`).
- */
-export function convertDetectedLanguage(value: string): string {
-  const lower = value.trim().replaceAll('_', '-').toLowerCase()
-  if (!lower.startsWith('zh')) return value
-  if (
-    lower === 'zh-tw' ||
-    lower === 'zh-hk' ||
-    lower === 'zh-mo' ||
-    lower.startsWith('zh-hant')
-  ) {
-    return 'zhTW'
-  }
-  return 'zhCN'
-}
+export const convertDetectedLanguage = normalizeInterfaceLanguage
 
-/**
- * Convert an interface language code (the values i18next uses, such as `zhCN` /
- * `zhTW`) into a valid BCP-47 locale tag that the `Intl.*` APIs accept.
- *
- * `new Intl.NumberFormat('zhCN')` throws `RangeError: Invalid language tag`, so
- * any locale derived from `i18n.language` / `i18n.resolvedLanguage` MUST be run
- * through this before it reaches an `Intl` constructor. Unknown values fall back
- * to `undefined`, which makes `Intl` use the runtime default locale.
- */
-export function toIntlLocale(value?: string | null): string | undefined {
-  if (!value) return undefined
-  switch (value) {
-    case 'zhCN':
-      return 'zh-CN'
-    case 'zhTW':
-      return 'zh-TW'
-    default:
-      break
-  }
-  try {
-    return Intl.getCanonicalLocales(value)[0]
-  } catch {
-    return undefined
-  }
+// Intl needs the canonical language tag instead of the console's zhCN code.
+export function toIntlLocale(value?: string | null): 'zh-CN' | 'en' {
+  return normalizeInterfaceLanguage(value) === 'zhCN' ? 'zh-CN' : 'en'
 }

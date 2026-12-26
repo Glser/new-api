@@ -4,6 +4,22 @@
 
 This document provides standard translation references for key terminology in the project to ensure consistency and accuracy for translation contributors.
 
+## 项目语言规则
+
+项目仅支持简体中文和英语。新增界面文案、API 提示、邮件与内置插件文案都只维护这两种语言。
+
+| 用途 | 简体中文 | 英语 |
+|---|---|---|
+| 控制台语言偏好 | `zhCN` | `en` |
+| 前端语言文件 | `zh.json` | `en.json` |
+| 后端语言文件 | `zh-CN.yaml` | `en.yaml` |
+| 内置插件和模型资料 | `zh` | `en` |
+
+- 浏览器和历史偏好中的中文地区标签统一使用简中。其他未支持的语言回退到英语。第三方插件的额外翻译可保留用于兼容，显示时只选择简中或英语。
+- API 按用户偏好、请求的 `Accept-Language`、站点的 `DEFAULT_LANGUAGE` 依次选择语言。三者均未指定时，钱包余额不足和预扣费不足提示使用简中，其他提示使用英语。
+- 钱包余额不足提示使用站点地址下的 `/wallet` 充值链接。令牌限额、订阅额度和上游服务报错保持各自的处理方式。
+- 站点的 `DEFAULT_LANGUAGE` 可选 `zh-CN` 或 `en`。未设置时，日志使用英语。
+
 ## 核心概念 (Core Concepts)
 
 | 中文 | English | 说明 | Description |

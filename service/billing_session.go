@@ -199,9 +199,39 @@ func (s *BillingSession) reserve(targetQuota int, requireAvailableQuota bool) er
 	return nil
 }
 
-// ---------------------------------------------------------------------------
-// PreConsume — 统一预扣费入口（含信任额度旁路）
-// ---------------------------------------------------------------------------
+// WalletBalanceError distinguishes a wallet shortfall from token and
+// subscription failures, which a wallet top-up might not resolve.
+type WalletBalanceError struct{ message string }
+
+func (e *WalletBalanceError) Error() string { return e.message }
+func (e *WalletBalanceError) Unwrap() error { return ErrInsufficientWalletQuota }
+
+func walletQuotaError(lang string, remaining *int, required int) *types.NewAPIError {
+	key := i18n.MsgQuotaUserInsufficient
+	common.OptionMapRWMutex.RLock()
+	params := map[string]any{"Link": PaymentReturnURL("/wallet")}
+	if remaining != nil {
+		params["Remaining"] = logger.FormatQuota(*remaining)
+		if *remaining > 0 {
+			key = i18n.MsgQuotaPreConsumeInsufficient
+			params["Required"] = logger.FormatQuota(required)
+		}
+	}
+	common.OptionMapRWMutex.RUnlock()
+	return types.NewErrorWithStatusCode(
+		&WalletBalanceError{message: i18n.Translate(lang, key, params)},
+		types.ErrorCodeInsufficientUserQuota, http.StatusForbidden,
+		types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+}
+
+// A concurrent charge may have changed the balance since the initial check.
+func (s *BillingSession) walletReservationError(required int) *types.NewAPIError {
+	remaining, err := model.GetUserQuota(s.relayInfo.UserId, false)
+	if err != nil {
+		return walletQuotaError(s.lang, nil, required)
+	}
+	return walletQuotaError(s.lang, &remaining, required)
+}
 
 // preConsume 执行预扣费：信任检查 -> 令牌预扣 -> 资金来源预扣。
 // 任一步骤失败时原子回滚已完成的步骤。
@@ -237,14 +267,7 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 		}
 		// TODO: model 层应定义哨兵错误（如 ErrNoActiveSubscription），用 errors.Is 替代字符串匹配
 		if errors.Is(err, ErrInsufficientWalletQuota) {
-			userQuota, quotaErr := model.GetUserQuota(s.relayInfo.UserId, false)
-			if quotaErr != nil {
-				userQuota = 0
-			}
-			return types.NewErrorWithStatusCode(
-				errors.New(i18n.T(c, i18n.MsgQuotaUserInsufficient, map[string]any{"Remaining": logger.FormatQuota(userQuota)})),
-				types.ErrorCodeInsufficientUserQuota, http.StatusForbidden,
-				types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+			return s.walletReservationError(effectiveQuota)
 		}
 		errMsg := err.Error()
 		if strings.Contains(errMsg, "no active subscription") || strings.Contains(errMsg, "subscription quota insufficient") {
@@ -269,7 +292,7 @@ func (s *BillingSession) reserveFunding(delta int, requireAvailableQuota bool) e
 			// submission. Reserve atomically instead of admitting wallet debt.
 			if err := funding.PreConsume(delta); err != nil {
 				if errors.Is(err, ErrInsufficientWalletQuota) {
-					return types.NewErrorWithStatusCode(err, types.ErrorCodeInsufficientUserQuota, http.StatusForbidden, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+					return s.walletReservationError(delta)
 				}
 				return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
 			}
@@ -399,24 +422,16 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 		if err != nil {
 			return nil, types.NewError(err, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
 		}
-		if userQuota <= 0 {
-			return nil, types.NewErrorWithStatusCode(
-				errors.New(i18n.T(c, i18n.MsgQuotaUserInsufficient, map[string]any{"Remaining": logger.FormatQuota(userQuota)})),
-				types.ErrorCodeInsufficientUserQuota, http.StatusForbidden,
-				types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
-		}
-		if userQuota-preConsumedQuota < 0 {
-			return nil, types.NewErrorWithStatusCode(
-				errors.New(i18n.T(c, i18n.MsgQuotaPreConsumeInsufficient, map[string]any{"Remaining": logger.FormatQuota(userQuota), "Required": logger.FormatQuota(preConsumedQuota)})),
-				types.ErrorCodeInsufficientUserQuota, http.StatusForbidden,
-				types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+		lang := i18n.StatedLang(c)
+		if userQuota <= 0 || userQuota < preConsumedQuota {
+			return nil, walletQuotaError(lang, &userQuota, preConsumedQuota)
 		}
 		relayInfo.UserQuota = userQuota
 
 		session := &BillingSession{
 			relayInfo: relayInfo,
 			funding:   &WalletFunding{userId: relayInfo.UserId},
-			lang:      i18n.StatedLang(c),
+			lang:      lang,
 		}
 		if apiErr := session.preConsume(c, preConsumedQuota); apiErr != nil {
 			return nil, apiErr

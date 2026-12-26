@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { normalizeInterfaceLanguage } from '@/i18n/languages'
 
 /**
  * Plugin / marketplace copy that may be a bare string (legacy marketplace
@@ -23,16 +24,8 @@ For commercial licensing, please contact support@quantumnous.com
  */
 export type LocalizedTextValue = string | Record<string, string>
 
-/**
- * Resolve LocalizedText against an i18next language code.
- *
- * This project's `i18n.language` values are `en` / `zhCN` / `zhTW` / `fr` /
- * `ru` / `ja` / `vi` (see `web/src/i18n/config.ts`). Backend keys are BCP-47
- * (`en`, `zh`, `zh-TW`). Matching is case-insensitive and also accepts
- * hyphenated tags (`zh-TW`, `en-US`) so callers can pass either shape.
- *
- * Fallback: exact tag → primary subtag → `en` → first key in sorted order → `''`.
- */
+// Plugins may carry extra translations. Select only the app languages and
+// fall back to the English text required by the plugin contract.
 export function resolveLocalizedText(
   value: LocalizedTextValue | undefined | null,
   language: string
@@ -48,35 +41,12 @@ export function resolveLocalizedText(
     if (!locale) continue
     texts.set(locale, text)
   }
-  if (texts.size === 0) return ''
 
-  for (const candidate of localeFallbackKeys(language)) {
-    const hit = texts.get(candidate)
-    if (hit !== undefined) return hit
+  if (normalizeInterfaceLanguage(language) === 'zhCN') {
+    for (const key of ['zh-cn', 'zh', 'zh-hans', 'zh-hans-cn', 'zhcn']) {
+      const text = texts.get(key)
+      if (text) return text
+    }
   }
-
-  const firstKey = [...texts.keys()].sort((left, right) =>
-    left.localeCompare(right)
-  )[0]
-  return firstKey ? (texts.get(firstKey) ?? '') : ''
-}
-
-function localeFallbackKeys(language: string): string[] {
-  const normalized = language.trim().replaceAll('_', '-').toLowerCase()
-  const keys: string[] = []
-  const add = (tag: string) => {
-    if (tag && !keys.includes(tag)) keys.push(tag)
-  }
-
-  add(normalized)
-  if (normalized === 'zhcn') add('zh-cn')
-  if (normalized === 'zhtw') add('zh-tw')
-
-  if (normalized.includes('-')) {
-    add(normalized.slice(0, normalized.indexOf('-')))
-  } else if (normalized === 'zhcn' || normalized === 'zhtw') {
-    add('zh')
-  }
-  add('en')
-  return keys
+  return texts.get('en') ?? ''
 }

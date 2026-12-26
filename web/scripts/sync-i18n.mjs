@@ -21,7 +21,7 @@ import path from 'node:path'
 
 // This script is executed from the web/ package root (see package.json script).
 const LOCALES_DIR = path.resolve('src/i18n/locales')
-const FALLBACK_COMPARE_LOCALE = 'en' // used for "still English" detection only
+const LOCALE_FILES = ['en.json', 'zh.json']
 const OBFUSCATED_KEYS = [
   {
     runtime: ['footer', 'new' + 'api', 'projectAttributionSuffix'].join('.'),
@@ -128,54 +128,23 @@ function stableStringify(obj) {
   return `${text}\n`
 }
 
-function countLeafKeys(obj) {
-  if (Array.isArray(obj)) return obj.length
-  if (!isPlainObject(obj)) return 0
-  let count = 0
-  for (const k of Object.keys(obj)) {
-    const v = obj[k]
-    if (isPlainObject(v) || Array.isArray(v)) count += countLeafKeys(v)
-    else count += 1
-  }
-  return count
-}
-
-function reorderLikeBase(
-  base,
-  target,
-  fill,
-  extras,
-  missing,
-  currentPath = []
-) {
+function reorderLikeBase(base, target, extras, missing, currentPath = []) {
   // If base is an object, we keep base's key order and recurse.
   if (isPlainObject(base)) {
     const out = {}
     const t = isPlainObject(target) ? target : {}
-    const f = isPlainObject(fill) ? fill : {}
 
     for (const key of Object.keys(base)) {
       const nextPath = [...currentPath, key]
-      if (Object.hasOwn(t, key)) {
-        out[key] = reorderLikeBase(
-          base[key],
-          t[key],
-          f[key],
-          extras,
-          missing,
-          nextPath
-        )
-      } else {
-        missing.push(nextPath.join('.'))
-        out[key] = reorderLikeBase(
-          base[key],
-          undefined,
-          f[key],
-          extras,
-          missing,
-          nextPath
-        )
-      }
+      const present = Object.hasOwn(t, key)
+      if (!present) missing.push(nextPath.join('.'))
+      out[key] = reorderLikeBase(
+        base[key],
+        present ? t[key] : undefined,
+        extras,
+        missing,
+        nextPath
+      )
     }
 
     for (const key of Object.keys(t)) {
@@ -191,15 +160,14 @@ function reorderLikeBase(
   // For arrays: prefer target if it's also an array; otherwise use base.
   if (Array.isArray(base)) {
     if (Array.isArray(target)) return target
-    if (Array.isArray(fill)) return fill
     return base
   }
 
   // For primitives: prefer target if defined, else base.
-  return target === undefined ? (fill ?? base) : target
+  return target === undefined ? base : target
 }
 
-function isLikelyUntranslated({ locale, baseValue, value }) {
+function isLikelyUntranslated({ baseValue, value }) {
   if (typeof value !== 'string' || typeof baseValue !== 'string') return false
   if (value !== baseValue) return false
 
@@ -223,52 +191,31 @@ function isLikelyUntranslated({ locale, baseValue, value }) {
   ) {
     return false
   }
-  if (s.length < 6) return false
-  if (!/[A-Za-z]{3,}/.test(s)) return false
-
-  // For locales with non-latin scripts, equality with EN is a strong signal.
-  if (locale === 'ja' || locale === 'zh') return true
-  if (locale === 'ru') return true
-
-  // For fr/vi: still useful but noisier; keep it conservative.
-  if (locale === 'fr' || locale === 'vi') {
-    return /\b(the|and|or|to|with|please)\b/i.test(s)
-  }
-
-  return false
+  return s.length >= 6 && /[A-Za-z]{3,}/.test(s)
 }
 
 async function main() {
   const entries = await fs.readdir(LOCALES_DIR, { withFileTypes: true })
-  const localeFiles = entries
-    .filter((e) => e.isFile() && e.name.endsWith('.json'))
-    .map((e) => e.name)
-    .sort((a, b) => a.localeCompare(b))
-
-  // Auto-pick base locale as the one with the most leaf keys under translation (most "rich").
-  const parsedByLocale = {}
-  for (const filename of localeFiles) {
-    const locale = filename.replace(/\.json$/i, '')
-    const raw = await fs.readFile(path.join(LOCALES_DIR, filename), 'utf8')
-    parsedByLocale[locale] = JSON.parse(raw)
+  for (const entry of entries) {
+    if (
+      entry.isFile() &&
+      entry.name.endsWith('.json') &&
+      !LOCALE_FILES.includes(entry.name)
+    ) {
+      throw new Error(
+        `Unexpected locale file ${entry.name}. Only en.json and zh.json are supported.`
+      )
+    }
   }
 
-  const baseLocale = Object.keys(parsedByLocale)
-    .map((locale) => {
-      const json = parsedByLocale[locale]
-      const trans = json?.translation ?? {}
-      return { locale, score: countLeafKeys(trans) }
-    })
-    .sort(
-      (a, b) => b.score - a.score || a.locale.localeCompare(b.locale)
-    )[0]?.locale
-
-  if (!baseLocale) throw new Error('No locale files found.')
-
-  const baseFile = `${baseLocale}.json`
-  const baseJson = parsedByLocale[baseLocale]
-
-  const compareJson = parsedByLocale[FALLBACK_COMPARE_LOCALE] ?? baseJson
+  // English is the source of truth even if a stale translation contains extra keys.
+  const parsedByLocale = {}
+  for (const filename of LOCALE_FILES) {
+    const raw = await fs.readFile(path.join(LOCALES_DIR, filename), 'utf8')
+    parsedByLocale[filename] = JSON.parse(raw)
+  }
+  const baseFile = 'en.json'
+  const baseJson = parsedByLocale[baseFile]
 
   const report = {
     base: baseFile,
@@ -280,29 +227,28 @@ async function main() {
   await fs.mkdir(extrasDir, { recursive: true })
   await fs.mkdir(reportsDir, { recursive: true })
 
-  for (const filename of localeFiles) {
+  for (const filename of LOCALE_FILES) {
     const locale = filename.replace(/\.json$/i, '')
     const full = path.join(LOCALES_DIR, filename)
-    const json = parsedByLocale[locale]
+    const json = parsedByLocale[filename]
 
     const extras = {}
     const missing = []
-    const fixed = reorderLikeBase(baseJson, json, compareJson, extras, missing)
+    const fixed = reorderLikeBase(baseJson, json, extras, missing)
 
     // Untranslated scan (translation namespace only)
     const untranslated = {}
-    const compareTrans = compareJson?.translation ?? {}
+    const compareTrans = baseJson.translation ?? {}
     const trans = fixed?.translation ?? {}
     if (
       isPlainObject(compareTrans) &&
       isPlainObject(trans) &&
-      locale !== FALLBACK_COMPARE_LOCALE &&
-      locale !== baseLocale
+      locale === 'zh'
     ) {
       for (const k of Object.keys(compareTrans)) {
         const baseValue = compareTrans[k]
         const value = trans[k]
-        if (isLikelyUntranslated({ locale, baseValue, value })) {
+        if (isLikelyUntranslated({ baseValue, value })) {
           untranslated[k] = value
         }
       }

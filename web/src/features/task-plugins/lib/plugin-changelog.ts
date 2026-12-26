@@ -20,6 +20,8 @@ import { Lexer, type MarkedToken, type Token } from 'marked'
 import { parseDocument } from 'yaml'
 import { z } from 'zod'
 
+import { toIntlLocale } from '@/i18n/languages'
+
 import type { MarketplacePlugin } from '../types'
 import {
   DEFAULT_MARKETPLACE_INDEX_URL,
@@ -60,14 +62,7 @@ const metadataSchema = z
 
 /** Translate the app's language aliases to canonical release-note language tags. */
 export function changelogLocale(language: string): string {
-  const normalized = language.trim().replaceAll('_', '-').toLowerCase()
-  if (['zh', 'zhcn', 'zh-cn', 'zh-hans'].includes(normalized)) return 'zh-CN'
-  if (['zhtw', 'zh-tw', 'zh-hant'].includes(normalized)) return 'zh-TW'
-  try {
-    return Intl.getCanonicalLocales(normalized)[0] ?? 'en'
-  } catch {
-    return 'en'
-  }
+  return toIntlLocale(language)
 }
 
 /** Resolve the sidecar for an index-registered version, including the official proxy index. */
