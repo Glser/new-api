@@ -83,14 +83,23 @@ type TokenCountMeta struct {
 
 // TextRecoveryInfo holds usage and diagnostics, never text or continuation tokens.
 type TextRecoveryInfo struct {
-	FinishReason string `json:"finish_reason,omitempty"`
-	FirstTextMS  int64  `json:"first_text_ms,omitempty"`
-	LocalStop    bool   `json:"local_stop,omitempty"`
-	Trigger      string `json:"trigger,omitempty"`
-	Action       string `json:"action,omitempty"`
-	Result       string `json:"result,omitempty"`
-	ExtraInput   int    `json:"extra_input,omitempty"`
-	ExtraOutput  int    `json:"extra_output,omitempty"`
+	// First response facts survive a continuation. Never log message content,
+	// user stop strings, arbitrary upstream details, or request bodies.
+	SkipReason          string `json:"skip_reason,omitempty"`
+	InitialFinishReason string `json:"initial_finish_reason,omitempty"`
+	ClientMaxTokens     int    `json:"client_max_tokens,omitempty"`
+	MaxTokens           int    `json:"max_tokens,omitempty"`
+	FirstOutput         int    `json:"first_output_tokens,omitempty"`
+	FirstVisibleChars   int    `json:"first_visible_chars,omitempty"`
+	HasStopSequences    bool   `json:"has_stop_sequences,omitempty"`
+	FinishReason        string `json:"finish_reason,omitempty"`
+	FirstTextMS         int64  `json:"first_text_ms,omitempty"`
+	LocalStop           bool   `json:"local_stop,omitempty"`
+	Trigger             string `json:"trigger,omitempty"`
+	Action              string `json:"action,omitempty"`
+	Result              string `json:"result,omitempty"`
+	ExtraInput          int    `json:"extra_input,omitempty"`
+	ExtraOutput         int    `json:"extra_output,omitempty"`
 	// Keep the two independent context lengths for tier selection. Only the
 	// aggregate usage is sent to the client. Do not serialize billing internals.
 	Calls [2]*dto.Usage `json:"-"`

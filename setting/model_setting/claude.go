@@ -58,10 +58,6 @@ func init() {
 
 // GetClaudeSettings 获取Claude配置
 func GetClaudeSettings() *ClaudeSettings {
-	// check default max tokens must have default key
-	if _, ok := claudeSettings.DefaultMaxTokens["default"]; !ok {
-		claudeSettings.DefaultMaxTokens["default"] = 8192
-	}
 	return &claudeSettings
 }
 
@@ -99,10 +95,17 @@ func normalizeHeaderListValues(values []string) []string {
 }
 
 func (c *ClaudeSettings) GetDefaultMaxTokens(model string) int {
+	// Options may be reloaded between request conversion and recovery.
+	// A lookup must never insert a fallback into the shared map.
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
 	if maxTokens, ok := c.DefaultMaxTokens[model]; ok {
 		return maxTokens
 	}
-	return c.DefaultMaxTokens["default"]
+	if maxTokens, ok := c.DefaultMaxTokens["default"]; ok {
+		return maxTokens
+	}
+	return 8192
 }
 
 // ValidateClaudeDefaultMaxTokens validates the JSON persisted by the option

@@ -110,3 +110,12 @@ func TestClaudeRecoverySettings(t *testing.T) {
 		require.Equal(t, enabled, detect)
 	}
 }
+
+func TestClaudeDefaultMaxTokensFallbackIsReadOnly(t *testing.T) {
+	settings := &ClaudeSettings{DefaultMaxTokens: map[string]int{"specific": 1234}}
+	require.Equal(t, 1234, settings.GetDefaultMaxTokens("specific"))
+	require.Equal(t, 8192, settings.GetDefaultMaxTokens("unspecified"))
+	require.NotContains(t, settings.DefaultMaxTokens, "default")
+	settings.DefaultMaxTokens["default"] = 0
+	require.Zero(t, settings.GetDefaultMaxTokens("unspecified"))
+}

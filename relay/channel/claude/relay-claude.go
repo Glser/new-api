@@ -30,9 +30,9 @@ func maybeMarkClaudeRefusal(c *gin.Context, info *relaycommon.RelayInfo, stopRea
 	if c == nil {
 		return
 	}
-	if strings.EqualFold(stopReason, "refusal") {
+	if isClaudeRejection(stopReason) {
 		info.PerformanceBusinessRejection = true
-		common.SetContextKey(c, constant.ContextKeyAdminRejectReason, "claude_stop_reason=refusal")
+		common.SetContextKey(c, constant.ContextKeyAdminRejectReason, "claude_stop_reason="+strings.ToLower(stopReason))
 	}
 }
 
@@ -94,10 +94,10 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		common.SysLog(common.LogText("error unmarshalling stream response: %s", err.Error()))
 		return types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
-	return handleClaudeStreamFrame(c, info, claudeInfo, claudeResponse, data)
+	return handleClaudeStreamFrame(c, info, claudeInfo, claudeResponse, data, false)
 }
 
-func handleClaudeStreamFrame(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, claudeResponse dto.ClaudeResponse, data string) *types.NewAPIError {
+func handleClaudeStreamFrame(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, claudeResponse dto.ClaudeResponse, data string, recovering bool) *types.NewAPIError {
 	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
 		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
 	}
@@ -108,9 +108,14 @@ func handleClaudeStreamFrame(c *gin.Context, info *relaycommon.RelayInfo, claude
 		maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason)
 	}
 	if claudeResponse.Delta != nil && claudeResponse.Delta.StopReason != nil {
-		maybeMarkClaudeRefusal(c, info, *claudeResponse.Delta.StopReason)
+		reason := *claudeResponse.Delta.StopReason
+		maybeMarkClaudeRefusal(c, info, reason)
+		// A skipped request has diagnostics but still uses the standard writer.
+		if !recovering && info.ClaudeRecovery != nil && reason != "" {
+			info.ClaudeRecovery.FinishReason = diagnosticClaudeReason(reason)
+		}
 	}
-	if claudeResponse.Type == "message_stop" && info.ClaudeRecovery == nil {
+	if !recovering && claudeResponse.Type == "message_stop" {
 		info.StreamStatus.MarkCompleted()
 	}
 	if info.RelayFormat == types.RelayFormatClaude {
@@ -129,7 +134,7 @@ func handleClaudeStreamFrame(c *gin.Context, info *relaycommon.RelayInfo, claude
 			}
 		}
 		countClaudeStreamBillableTools(info, &claudeResponse)
-		if info.ClaudeRecovery != nil {
+		if recovering {
 			if err := helper.NamedEventData(c, claudeResponse.Type, data); err != nil {
 				return types.NewError(err, types.ErrorCodeBadResponse)
 			}
@@ -157,7 +162,7 @@ func handleClaudeStreamFrame(c *gin.Context, info *relaycommon.RelayInfo, claude
 		}
 		err = helper.ObjectData(c, response)
 		if err != nil {
-			if info.ClaudeRecovery != nil {
+			if recovering {
 				return types.NewError(err, types.ErrorCodeBadResponse)
 			}
 			logger.LogError(c, common.LogText("send_stream_response_failed: %s", err.Error()))
@@ -374,6 +379,9 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	}
 
 	HandleStreamFinalResponse(c, info, claudeInfo)
+	if report := info.ClaudeRecovery; report != nil {
+		recordClaudeInitial(report, report.FinishReason, claudeInfo.Usage.CompletionTokens)
+	}
 	return claudeInfo.Usage, nil
 }
 
@@ -411,6 +419,9 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
 	}
 	claudeInfo.Usage = claudeMessageUsage(claudeResponse.Usage)
+	if guard == nil && info.ClaudeRecovery != nil {
+		recordClaudeInitial(info.ClaudeRecovery, claudeResponse.StopReason, claudeInfo.Usage.CompletionTokens)
+	}
 	if guard != nil {
 		data, claudeInfo.Usage = guard.adjustJSON(c, data, &claudeResponse, claudeInfo.Usage)
 		if data == nil {

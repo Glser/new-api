@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -36,9 +37,7 @@ type claudeRecovery struct {
 }
 
 func newClaudeRecovery(info *relaycommon.RelayInfo, resp *http.Response) *claudeRecovery {
-	if info == nil || resp == nil || info.ChannelMeta == nil || info.ChannelType != constant.ChannelTypeAnthropic ||
-		info.IsChannelTest || info.RetryIndex != 0 || resp.Request == nil || resp.Request.GetBody == nil ||
-		resp.Request.Method != http.MethodPost || resp.Request.Header.Get("Content-Encoding") != "" {
+	if info == nil || info.ChannelMeta == nil || info.ChannelType != constant.ChannelTypeAnthropic || info.IsChannelTest {
 		return nil
 	}
 	enabled, recoverEndTurn := model_setting.ClaudeRecoverySettings(info.UsingGroup)
@@ -46,104 +45,285 @@ func newClaudeRecovery(info *relaycommon.RelayInfo, resp *http.Response) *claude
 		(info.RelayFormat != types.RelayFormatOpenAI || info.RelayMode != relayconstant.RelayModeChatCompletions) {
 		return nil
 	}
-	// Use the final outbound body after conversion, overrides and plugins.
-	// Keep large, disk-backed requests out of the in-memory rewrite path.
+
+	// Log the decision even for an ineligible request. A missing report used
+	// to make an early return indistinguishable from a disabled group.
+	g := &claudeRecovery{
+		info: info, report: &relaycommon.TextRecoveryInfo{}, recoverEndTurn: recoverEndTurn,
+	}
+	info.ClaudeRecovery = g.report
+	if reason := g.inspectRequest(resp); reason != "" {
+		g.skip(reason)
+		return nil
+	}
+	return g
+}
+
+func (g *claudeRecovery) inspectRequest(resp *http.Response) string {
+	if g.info.RetryIndex != 0 {
+		return "channel_retry"
+	}
+	if resp == nil || resp.Request == nil || resp.Request.GetBody == nil || resp.Request.Method != http.MethodPost {
+		return "request_not_replayable"
+	}
+	if resp.Request.Header.Get("Content-Encoding") != "" {
+		return "encoded_request"
+	}
+	// Inspect the actual request after conversion, overrides and plugins.
 	const maxReplaySize = 16 << 20
 	if resp.Request.ContentLength > maxReplaySize {
-		return nil
+		return "request_too_large"
 	}
 	reader, err := resp.Request.GetBody()
 	if err != nil {
-		return nil
+		return "request_body_unavailable"
 	}
 	defer reader.Close()
 	body, err := io.ReadAll(io.LimitReader(reader, maxReplaySize+1))
-	if err != nil || len(body) > maxReplaySize || !gjson.ValidBytes(body) {
-		return nil
+	if err != nil {
+		return "request_body_unavailable"
+	}
+	if len(body) > maxReplaySize {
+		return "request_too_large"
+	}
+	if !gjson.ValidBytes(body) {
+		return "invalid_request_json"
 	}
 	req := gjson.ParseBytes(body)
-	if !plainConversation(req) || req.Get("stream").Bool() != info.IsStream {
-		return nil
+	g.report.MaxTokens = int(req.Get("max_tokens").Int())
+	if g.report.MaxTokens <= 0 {
+		return "missing_output_limit"
 	}
-	var stops []string
-	if s := req.Get("stop_sequences"); s.Exists() && common.UnmarshalJsonStr(s.Raw, &stops) != nil {
-		return nil
+	if v := req.Get("stop_sequences"); v.Exists() && common.UnmarshalJsonStr(v.Raw, &g.stops) != nil {
+		return "invalid_stop_sequences"
 	}
-	// A Claude max_tokens field is normally mandatory. Only a gateway
-	// default can be extended on max_tokens, never an explicit client cap.
-	limit := int(req.Get("max_tokens").Int())
-	if limit <= 0 {
-		return nil
+	g.stops = slices.DeleteFunc(g.stops, func(s string) bool { return s == "" })
+	g.report.HasStopSequences = len(g.stops) > 0
+	if req.Get("stream").Bool() != g.info.IsStream {
+		return "stream_mode_mismatch"
 	}
-	var clientLimit *uint
-	switch client := info.Request.(type) {
-	case *dto.GeneralOpenAIRequest:
-		if client.N != nil && *client.N != 1 || len(client.Tools) > 0 || len(client.Functions) > 0 ||
-			client.ResponseFormat != nil && client.ResponseFormat.Type != "text" {
-			return nil
-		}
-		clientLimit = client.MaxCompletionTokens
-		if clientLimit == nil {
-			clientLimit = client.MaxTokens
-		}
-	case *dto.ClaudeRequest:
-		clientLimit = client.MaxTokens
-	default:
-		// Without the original request there is no proof this is a default.
-		v := uint(limit)
-		clientLimit = &v
+
+	g.request = resp.Request
+	g.limit = g.report.MaxTokens
+	if reason := g.inspectClient(req.Get("model").String()); reason != "" {
+		return reason
 	}
-	if clientLimit != nil {
-		limit = min(limit, int(*clientLimit))
-		if limit <= 0 {
-			return nil
-		}
-	}
-	info.ClaudeRecovery = &relaycommon.TextRecoveryInfo{}
-	return &claudeRecovery{
-		info: info, report: info.ClaudeRecovery, request: resp.Request, stops: stops, limit: limit,
-		defaultLimit:   clientLimit == nil && limit == model_setting.GetClaudeSettings().GetDefaultMaxTokens(req.Get("model").String()),
-		recoverEndTurn: recoverEndTurn,
-	}
+	return conversationSkipReason(req)
 }
 
-func plainConversation(req gjson.Result) bool {
-	for _, key := range []string{"tools", "tool_choice", "mcp_servers", "container", "context_management", "output_format", "output_config.format", "response_format", "max_tokens_to_sample"} {
-		v := req.Get(key)
-		if v.Exists() && v.Type != gjson.Null && !(v.IsArray() && len(v.Array()) == 0) {
-			return false
+func (g *claudeRecovery) inspectClient(model string) string {
+	report := g.report
+	// Match the converter's precedence. A zero max_completion_tokens is
+	// often an unset field alongside a positive max_tokens.
+	switch client := g.info.Request.(type) {
+	case *dto.GeneralOpenAIRequest:
+		report.ClientMaxTokens = int(client.GetMaxTokens())
+		if client.N != nil && *client.N != 1 {
+			return "multiple_choices"
+		}
+		if len(client.Tools) > 0 || hasDeclarations(gjson.ParseBytes(client.Functions)) || client.WebSearchOptions != nil {
+			return "tools"
+		}
+		if f := client.ResponseFormat; f != nil && ((f.Type != "" && f.Type != "text") || hasDeclarations(gjson.ParseBytes(f.JsonSchema))) {
+			return "structured_output"
+		}
+	case *dto.ClaudeRequest:
+		if client.MaxTokens != nil {
+			report.ClientMaxTokens = int(*client.MaxTokens)
+			if report.ClientMaxTokens == 0 {
+				return "zero_output_limit"
+			}
+		}
+	default:
+		// Without an original request the upstream cap cannot be extended.
+		return ""
+	}
+	if report.ClientMaxTokens < 0 {
+		return "invalid_output_limit"
+	}
+	if report.ClientMaxTokens > 0 {
+		g.limit = min(g.limit, report.ClientMaxTokens)
+	} else {
+		g.defaultLimit = g.limit == model_setting.GetClaudeSettings().GetDefaultMaxTokens(model)
+	}
+	return ""
+}
+
+func hasDeclarations(v gjson.Result) bool {
+	return v.Exists() && v.Type != gjson.Null && !(v.IsArray() && len(v.Array()) == 0)
+}
+
+func conversationSkipReason(req gjson.Result) string {
+	for _, key := range []string{"tools", "mcp_servers", "functions"} {
+		if hasDeclarations(req.Get(key)) {
+			return "tools"
+		}
+	}
+	// Some clients send a choice even without declaring any tools. An
+	// explicit tool or a required call still makes the request unsafe.
+	if choice := req.Get("tool_choice"); hasDeclarations(choice) {
+		kind := choice.String()
+		if choice.IsObject() {
+			kind = choice.Get("type").String()
+		}
+		if (kind != "none" && kind != "auto") || choice.Get("name").Exists() || choice.Get("function").Exists() {
+			return "tool_choice"
+		}
+	}
+	for _, key := range []string{"container", "context_management", "max_tokens_to_sample"} {
+		if hasDeclarations(req.Get(key)) {
+			return "stateful_request"
+		}
+	}
+	for _, key := range []string{"output_format", "output_config.format", "response_format"} {
+		if f := req.Get(key); hasDeclarations(f) && (f.Get("type").String() != "text" || f.Get("schema").Exists() || f.Get("json_schema").Exists()) {
+			return "structured_output"
 		}
 	}
 	messages := req.Get("messages")
 	if !messages.IsArray() || req.Get("model").String() == "" {
-		return false
+		return "invalid_conversation"
 	}
-	var last string
+	seenUser := false
 	for _, msg := range messages.Array() {
-		last = msg.Get("role").String()
-		if last != "assistant" && last != "user" {
-			return false
+		role := msg.Get("role").String()
+		switch role {
+		case "user":
+			seenUser = true
+		case "assistant":
+		default:
+			return "unsupported_role"
 		}
 		content := msg.Get("content")
 		if content.Type == gjson.String {
 			continue
 		}
 		if !content.IsArray() {
-			return false
+			return "invalid_content"
 		}
 		for _, part := range content.Array() {
-			if part.Get("type").String() != "text" || part.Get("text").Type != gjson.String {
-				return false
+			switch part.Get("type").String() {
+			case "text":
+				if part.Get("text").Type != gjson.String {
+					return "invalid_content"
+				}
+			case "tool_use", "tool_result", "server_tool_use":
+				return "tool_history"
+			case "thinking", "redacted_thinking":
+				// Preserve existing assistant thinking blocks verbatim. They
+				// are never copied into the visible continuation prompt.
+				if role != "assistant" {
+					return "invalid_content"
+				}
+			default:
+				return "non_text_history"
 			}
 		}
 	}
-	return last == "user"
+	if !seenUser {
+		return "missing_user_turn"
+	}
+	return ""
+}
+
+// A roleplay client may already have supplied the start of the assistant
+// turn. Extend it in place so we never send adjacent assistant turns, echo
+// the client's prefix downstream or remove cache-control fields.
+func appendClaudeContinuation(body []byte, text string) ([]byte, error) {
+	turns := gjson.GetBytes(body, "messages").Array()
+	if len(turns) == 0 {
+		return nil, fmt.Errorf("missing messages")
+	}
+	last := turns[len(turns)-1]
+	var err error
+	if last.Get("role").String() == "assistant" {
+		path := fmt.Sprintf("messages.%d.content", len(turns)-1)
+		content := last.Get("content")
+		if content.IsArray() {
+			body, err = sjson.SetBytes(body, path+".-1", dto.ClaudeMediaMessage{Type: "text", Text: &text})
+		} else {
+			body, err = sjson.SetBytes(body, path, content.String()+text)
+		}
+	} else {
+		body, err = sjson.SetBytes(body, "messages.-1", dto.ClaudeMessage{Role: "assistant", Content: text})
+	}
+	if err != nil {
+		return nil, err
+	}
+	return sjson.SetBytes(body, "messages.-1", dto.ClaudeMessage{Role: "user", Content: claudeContinuationPrompt(text)})
 }
 
 func (g *claudeRecovery) markText(text string) {
 	if g.report.FirstTextMS == 0 && !g.info.StartTime.IsZero() && strings.TrimSpace(text) != "" {
 		g.report.FirstTextMS = max(time.Since(g.info.StartTime).Milliseconds(), 1)
 	}
+}
+
+// Keep diagnostic values bounded even when a proxy puts free-form text
+// into stop_reason. The original reason stays on the wire.
+func diagnosticClaudeReason(reason string) string {
+	switch strings.ToLower(reason) {
+	case "":
+		return "missing"
+	case "end_turn", "max_tokens", "stop_sequence", "tool_use", "pause_turn",
+		"model_context_window_exceeded", "refusal", "content_filter":
+		return strings.ToLower(reason)
+	default:
+		return "unknown"
+	}
+}
+
+func recordClaudeInitial(report *relaycommon.TextRecoveryInfo, reason string, used int) {
+	report.InitialFinishReason = diagnosticClaudeReason(reason)
+	report.FinishReason = report.InitialFinishReason
+	report.FirstOutput = used
+}
+
+func isClaudeRejection(reason string) bool {
+	return strings.EqualFold(reason, "refusal") || strings.EqualFold(reason, "content_filter")
+}
+
+// Some compatible upstreams report a refusal only in stop_details. It
+// takes precedence over a missing or generic end_turn. Do not examine prose.
+func claudeStopReason(reason string, details gjson.Result) string {
+	if !isClaudeRejection(reason) && isClaudeRejection(details.Get("type").String()) {
+		return "refusal"
+	}
+	return reason
+}
+
+func (g *claudeRecovery) skip(reason string) {
+	g.report.Result, g.report.SkipReason = "skipped", reason
+	if reason == "upstream_refusal" {
+		g.report.Result = "rejected"
+	}
+}
+
+// A missing period on its own is common in chat. For dialogue, require a
+// long unclosed quotation on the last line and an abrupt word ending.
+func looksInterruptedClaude(text string) bool {
+	text = strings.TrimSpace(text)
+	if strings.Contains(text, "```") || strings.Contains(text, "~~~") {
+		return false
+	}
+	line := strings.TrimSpace(text[strings.LastIndexByte(text, '\n')+1:])
+	if strings.HasPrefix(line, "#") || strings.HasPrefix(line, "|") || strings.Contains(line, "`") {
+		return false
+	}
+	if textrecovery.LooksInterrupted(text) {
+		return true
+	}
+	last, _ := utf8.DecodeLastRuneInString(line)
+	if !unicode.IsLetter(last) {
+		return false
+	}
+	for _, pair := range [][2]rune{{'“', '”'}, {'「', '」'}, {'『', '』'}} {
+		open := strings.LastIndex(line, string(pair[0]))
+		if open > strings.LastIndex(line, string(pair[1])) && utf8.RuneCountInString(line[open+utf8.RuneLen(pair[0]):]) >= 16 {
+			return true
+		}
+	}
+	return false
 }
 
 // Claude sometimes restarts with just the preceding clause separator.
@@ -188,31 +368,56 @@ func claudeContinuationPrompt(text string) string {
 // Only visible assistant text enters a new turn. Ending the request with a
 // user turn also works on models which do not accept assistant prefills.
 func (g *claudeRecovery) follow(c *gin.Context, text, reason string, used int, transient bool) (*http.Response, context.CancelFunc) {
-	if c.Request.Context().Err() != nil || g.report.LocalStop || g.info.PerformanceBusinessRejection || g.report.Action != "" {
+	if g.report.Action != "" || g.report.LocalStop {
+		return nil, nil
+	}
+	if c.Request.Context().Err() != nil {
+		g.skip("cancelled")
+		return nil, nil
+	}
+	if g.info.PerformanceBusinessRejection || isClaudeRejection(reason) {
+		g.skip("upstream_refusal")
 		return nil, nil
 	}
 	empty := strings.TrimSpace(text) == ""
-	remaining := g.limit - used
+	// Only the gateway default is a per-call limit. A compatible upstream
+	// can report more tokens than requested, even with end_turn. Preserve
+	// its full usage for billing without exhausting a nonexistent client cap.
+	remaining := g.limit
+	if !g.defaultLimit {
+		remaining -= used
+	}
 	trigger := reason
 	switch reason {
 	case "end_turn":
-		if len(g.stops) > 0 || !empty && (!g.recoverEndTurn || !textrecovery.LooksInterrupted(text)) {
+		// Both callers already checked local and upstream stop matches.
+		// An empty reply with stops is ambiguous, so never retry it.
+		if empty && len(g.stops) > 0 {
+			g.skip("empty_with_stops")
+			return nil, nil
+		}
+		if !empty && !g.recoverEndTurn {
+			g.skip("end_turn_detection_disabled")
+			return nil, nil
+		}
+		if !empty && !looksInterruptedClaude(text) {
+			g.skip("complete_end_turn")
 			return nil, nil
 		}
 		trigger = "incomplete_end_turn"
 	case "max_tokens":
 		if !g.defaultLimit {
+			g.skip("output_limit")
 			return nil, nil
 		}
-		remaining = g.limit
 	case "":
 		trigger = "missing_terminal"
 	default:
-		// Includes stop_sequence, refusal, pause_turn, tool_use, and
-		// model_context_window_exceeded. Unknown reasons are not resumable.
+		g.skip(diagnosticClaudeReason(reason))
 		return nil, nil
 	}
 	if remaining <= 0 || used < 0 {
+		g.skip("budget_exhausted")
 		return nil, nil
 	}
 	mode := "context"
@@ -233,14 +438,9 @@ func (g *claudeRecovery) follow(c *gin.Context, text, reason string, used int, t
 		return nil, nil
 	}
 	if !empty {
-		for _, msg := range []dto.ClaudeMessage{
-			{Role: "assistant", Content: text},
-			{Role: "user", Content: claudeContinuationPrompt(text)},
-		} {
-			body, err = sjson.SetBytes(body, "messages.-1", msg)
-			if err != nil {
-				return nil, nil
-			}
+		body, err = appendClaudeContinuation(body, text)
+		if err != nil {
+			return nil, nil
 		}
 	}
 	// Bound the extra generation. Manual thinking requires at least 1024
@@ -271,12 +471,15 @@ func (g *claudeRecovery) finish(reason, matched string, added bool) {
 		g.report.LocalStop = true
 		reason = "stop_sequence"
 	}
-	g.report.FinishReason = reason
+	g.report.FinishReason = diagnosticClaudeReason(reason)
 	if g.report.Action == "" {
+		if matched != "" {
+			g.skip("local_stop")
+		}
 		return
 	}
 	switch {
-	case reason == "refusal":
+	case isClaudeRejection(reason):
 		g.report.Result = "rejected"
 	case !added && matched == "":
 		g.report.Result = "failed"
@@ -298,7 +501,10 @@ type recoveryError struct {
 
 func (g *claudeRecovery) failure() (int, recoveryError) {
 	code, kind, message, status := "incomplete_response", "upstream_error", "Claude response ended before completion", http.StatusBadGateway
-	if g.report.Action == "retry" && g.report.Result == "quota_denied" {
+	if g.info.PerformanceBusinessRejection {
+		code, kind, message, status = "content_filter", "invalid_request_error", "Claude declined this request", http.StatusBadRequest
+		g.report.Result = "rejected"
+	} else if g.report.Action == "retry" && g.report.Result == "quota_denied" {
 		code, kind, message, status = string(types.ErrorCodeInsufficientUserQuota), "insufficient_quota", "Insufficient quota to retry an empty Claude response", http.StatusForbidden
 		if g.walletErr != nil {
 			message = g.walletErr.Error()

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relay/channel/internal/textrecovery"
@@ -22,6 +23,7 @@ type streamLeg struct {
 	state                               ClaudeResponseInfo
 	reason, delta, stop                 string
 	started, unsafe, transient, invalid bool
+	stopSequence                        bool
 }
 
 type recoveryStream struct {
@@ -39,7 +41,7 @@ func (s *recoveryStream) send(frame dto.ClaudeResponse, raw string) {
 	if s.failed {
 		return
 	}
-	if handleClaudeStreamFrame(s.c, s.info, s.client, frame, raw) != nil || s.c.IsAborted() {
+	if handleClaudeStreamFrame(s.c, s.info, s.client, frame, raw, true) != nil || s.c.IsAborted() {
 		s.failed = true
 	}
 }
@@ -96,6 +98,10 @@ func (s *recoveryStream) frame(leg *streamLeg, f dto.ClaudeResponse, raw string)
 	if f.Type == "error" || f.Error != nil {
 		kind := gjson.Get(raw, "error.type").String()
 		leg.transient = kind == "overloaded_error" || kind == "api_error" || kind == "timeout_error"
+		if isClaudeRejection(kind) || isClaudeRejection(gjson.Get(raw, "error.code").String()) {
+			maybeMarkClaudeRefusal(s.c, s.info, "content_filter")
+			leg.transient = false
+		}
 		leg.invalid = true
 		return
 	}
@@ -130,14 +136,25 @@ func (s *recoveryStream) frame(leg *streamLeg, f dto.ClaudeResponse, raw string)
 		}
 	case "message_delta":
 		// A usage-only snapshot must not erase an earlier stop reason.
-		if f.Delta != nil && f.Delta.StopReason != nil && *f.Delta.StopReason != "" {
+		reason := ""
+		if f.Delta != nil && f.Delta.StopReason != nil {
+			reason = *f.Delta.StopReason
+		}
+		if effective := claudeStopReason(reason, gjson.Get(raw, "delta.stop_details")); effective != reason {
+			reason = effective
+			raw, _ = sjson.Set(raw, "delta.stop_reason", reason)
+		}
+		if reason != "" && !isClaudeRejection(leg.reason) {
 			leg.delta = raw
-			leg.reason = *f.Delta.StopReason
+			leg.reason = reason
 			maybeMarkClaudeRefusal(s.c, s.info, leg.reason)
 		} else if leg.reason != "" && f.Usage != nil {
 			leg.delta = patchCombinedUsage(leg.delta, leg.state.Usage)
 		}
-		if hasServerTools(f.Usage) || gjson.Get(raw, "delta.stop_sequence").String() != "" && leg.reason != "stop_sequence" {
+		if gjson.Get(raw, "delta.stop_sequence").String() != "" {
+			leg.stopSequence = true
+		}
+		if hasServerTools(f.Usage) {
 			leg.unsafe = true
 		}
 	case "message_stop":
@@ -263,12 +280,23 @@ func (g *claudeRecovery) stream(c *gin.Context, resp *http.Response, client *Cla
 	s := &recoveryStream{claudeRecovery: g, c: c, client: client, index: -1}
 	first := s.scan(resp, g.info.GetEstimatePromptTokens())
 	usage := first.state.Usage
+	recordClaudeInitial(g.report, first.reason, usage.CompletionTokens)
+	g.report.FirstVisibleChars = utf8.RuneCountInString(s.visible.String())
 	if s.failed {
+		g.skip("cancelled")
 		return usage
 	}
 	leg := first
-	g.report.FinishReason = first.reason
-	if !first.unsafe && s.matched == "" && (!first.invalid || first.transient) {
+	switch {
+	case g.info.PerformanceBusinessRejection:
+		g.skip("upstream_refusal")
+	case first.stopSequence:
+		g.skip("stop_sequence")
+	case first.unsafe:
+		g.skip("unsupported_response")
+	case first.invalid && !first.transient:
+		g.skip("upstream_error")
+	case s.matched == "":
 		text := s.visible.String()
 		if next, cancel := g.follow(c, text, first.reason, usage.CompletionTokens, first.transient); next != nil {
 			defer cancel()
@@ -293,8 +321,8 @@ func (g *claudeRecovery) stream(c *gin.Context, resp *http.Response, client *Cla
 		g.info.StreamStatus.MarkCancelled()
 		return usage
 	}
-	noProgress := !s.added && s.matched == "" && leg.reason != "refusal" && leg.reason != "stop_sequence"
-	if s.second && noProgress {
+	noProgress := !s.added && s.matched == "" && !isClaudeRejection(leg.reason) && leg.reason != "stop_sequence"
+	if s.second && noProgress && !g.info.PerformanceBusinessRejection {
 		// An optional continuation that failed or only echoed the prompt
 		// must not replace a valid original terminal.
 		leg = first

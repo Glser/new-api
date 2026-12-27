@@ -290,8 +290,13 @@ func TestClaudeRecoveryEndTurnOptIn(t *testing.T) {
 			require.Equal(t, "recovered", r.info.ClaudeRecovery.Result)
 		}
 		withStop, _ := sjson.Set(conversation, "stop_sequences", []string{"END"})
-		r = runClaudeRecovery(t, native, stream, withStop, []string{first}, enable)
-		require.Len(t, r.requests, 1)
+		r = runClaudeRecovery(t, native, stream, withStop, []string{first, claudeReply(stream, "列车来了。END多余", "end_turn")}, enable)
+		require.Len(t, r.requests, 2)
+		require.Equal(t, prefix+"列车来了。", r.text)
+		require.True(t, r.info.ClaudeRecovery.LocalStop)
+		require.True(t, r.info.ClaudeRecovery.HasStopSequences)
+		require.Equal(t, "end_turn", r.info.ClaudeRecovery.InitialFinishReason)
+		require.Equal(t, "stop_sequence", r.info.ClaudeRecovery.FinishReason)
 		r = runClaudeRecovery(t, native, stream, conversation, []string{first, "503"}, enable)
 		require.Len(t, r.requests, 2)
 		require.Equal(t, prefix, r.text)
@@ -360,26 +365,41 @@ func TestClaudeRecoveryEmptyAndReservation(t *testing.T) {
 }
 
 func TestClaudeRecoverySkipsUnsafeReplays(t *testing.T) {
-	replies := []string{claudeReply(true, "正文", "")}
+	replies := []string{claudeReply(true, "正文", "end_turn")}
 	for _, tc := range []struct {
-		path string
-		raw  string
+		path, raw, skip string
 	}{
-		{"tools", `[{"name":"test"}]`}, {"tool_choice", `{"type":"auto"}`}, {"output_config.format", `{"type":"json_schema"}`},
-		{"messages.0.content", `[{"type":"image"}]`}, {"messages.0.content", `[{"type":"tool_result"}]`}, {"messages.0.role", `"assistant"`}, {"max_tokens", `0`},
+		{"tools", `[{"name":"test"}]`, "tools"},
+		{"tool_choice", `{"type":"tool","name":"test"}`, "tool_choice"},
+		{"output_config.format", `{"type":"json_schema"}`, "structured_output"},
+		{"messages.0.content", `[{"type":"image"}]`, "non_text_history"},
+		{"messages.0.content", `[{"type":"tool_result"}]`, "tool_history"},
+		{"messages.0.role", `"assistant"`, "missing_user_turn"},
+		{"max_tokens", `0`, "missing_output_limit"},
 	} {
 		body, _ := sjson.SetRaw(conversation, tc.path, tc.raw)
 		r := runClaudeRecovery(t, true, true, body, replies, nil)
 		require.Len(t, r.requests, 1)
-		require.Nil(t, r.info.ClaudeRecovery)
+		require.Equal(t, "skipped", r.info.ClaudeRecovery.Result)
+		require.Equal(t, tc.skip, r.info.ClaudeRecovery.SkipReason)
+		require.Equal(t, "end_turn", r.info.ClaudeRecovery.InitialFinishReason)
+		require.Equal(t, 8, r.info.ClaudeRecovery.FirstOutput)
+		require.Equal(t, "正文", r.text)
+		require.Equal(t, 1, r.done)
+		require.Equal(t, "completed", r.info.StreamStatus.ResponseOutcome())
+		require.Equal(t, 30, r.info.Billing.GetPreConsumedQuota())
+		require.Equal(t, 8, r.usage.CompletionTokens)
 	}
+	retry := runClaudeRecovery(t, false, true, conversation, replies, func(i *relaycommon.RelayInfo, _ context.CancelFunc) { i.RetryIndex = 1 })
+	require.Equal(t, "channel_retry", retry.info.ClaudeRecovery.SkipReason)
+	require.Len(t, retry.requests, 1)
+	require.Equal(t, 1, retry.done)
 	for _, setup := range []func(*relaycommon.RelayInfo, context.CancelFunc){
 		func(i *relaycommon.RelayInfo, _ context.CancelFunc) { i.UsingGroup = "auto" },
 		func(i *relaycommon.RelayInfo, _ context.CancelFunc) {
 			i.UsingGroup = "another"
 			i.TokenGroup = roleGroup
 		},
-		func(i *relaycommon.RelayInfo, _ context.CancelFunc) { i.RetryIndex = 1 },
 		func(i *relaycommon.RelayInfo, _ context.CancelFunc) { i.IsChannelTest = true },
 		func(i *relaycommon.RelayInfo, _ context.CancelFunc) { i.ChannelType = constant.ChannelTypeGemini },
 	} {

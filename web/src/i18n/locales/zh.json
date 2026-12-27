@@ -2696,7 +2696,7 @@
     "Icon identifier (e.g. github, gitlab)": "图标标识符（例如 github、gitlab）",
     "ID": "ID",
     "If an upstream error contains any of these keywords (case insensitive), the channel will be disabled automatically.": "如果上游错误包含以下任何关键字（不区分大小写），渠道将自动禁用。",
-    "If Claude returns end_turn but the sentence looks unfinished, try one paid continuation for the selected groups. Skip requests with stop sequences.": "仅对所选分组生效。若 Claude 返回 end_turn 但句子疑似未写完，系统会尝试续写一次，可能产生额外费用。已设置停止词的请求会跳过此检测。",
+    "If Claude returns end_turn mid-sentence, try one paid continuation for the selected groups. Stop sequences only prevent continuation when matched.": "仅对所选分组生效。若 Claude 返回 end_turn 但句子明显未写完，系统会尝试续写一次，可能产生额外费用。只有实际命中停止词时，才会因停止词跳过续写。",
     "If connecting to upstream One API or New API relay projects, use OpenAI type instead unless you know what you are doing": "如果连接上游 One API 或 New API 中继项目，除非您知道自己在做什么，否则请使用 OpenAI 类型",
     "If default auto group is enabled, newly created tokens start with auto instead of an empty group.": "如果启用默认 auto 分组，新建令牌会默认使用 auto，而不是空分组。",
     "If no preceding rule matched: {{condition}}": "前面未命中，且 {{condition}}",

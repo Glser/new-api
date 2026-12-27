@@ -209,7 +209,7 @@ export function ClaudeSettingsCard({
                 onCheckedChange={field.onChange}
                 label={t('Continue replies that stop mid-sentence')}
                 description={t(
-                  'If Claude returns end_turn but the sentence looks unfinished, try one paid continuation for the selected groups. Skip requests with stop sequences.'
+                  'If Claude returns end_turn mid-sentence, try one paid continuation for the selected groups. Stop sequences only prevent continuation when matched.'
                 )}
               />
             )}

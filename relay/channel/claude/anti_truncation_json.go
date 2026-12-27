@@ -3,6 +3,7 @@ package claude
 import (
 	"io"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relay/channel/internal/textrecovery"
@@ -166,19 +167,40 @@ func (g *claudeRecovery) readExtraMessage(c *gin.Context, text, reason string, f
 	if err != nil || common.Unmarshal(body, &extra) != nil || extra.GetClaudeError() != nil || extra.Type != "message" {
 		return nil, nil, first
 	}
+	body = normalizeClaudeStop(body, &extra)
 	second := claudeMessageUsage(extra.Usage)
 	g.estimateMissing(c, &extra, second, text)
 	return body, &extra, g.combine(first, second)
 }
 
+func normalizeClaudeStop(data []byte, msg *dto.ClaudeResponse) []byte {
+	if reason := claudeStopReason(msg.StopReason, gjson.GetBytes(data, "stop_details")); reason != msg.StopReason {
+		msg.StopReason = reason
+		data, _ = sjson.SetBytes(data, "stop_reason", reason)
+	}
+	return data
+}
+
 func (g *claudeRecovery) adjustJSON(c *gin.Context, data []byte, msg *dto.ClaudeResponse, usage *dto.Usage) ([]byte, *dto.Usage) {
+	data = normalizeClaudeStop(data, msg)
 	text, ok := visibleMessage(msg)
 	reason := msg.StopReason
-	g.report.FinishReason = reason
-	if !ok || (reason != "" && reason != "max_tokens" && reason != "end_turn" && reason != "stop_sequence") {
+	recordClaudeInitial(g.report, reason, usage.CompletionTokens)
+	g.report.FirstVisibleChars = utf8.RuneCountInString(text)
+	if isClaudeRejection(reason) {
+		g.skip("upstream_refusal")
+		return data, usage
+	}
+	if !ok {
+		g.skip("non_text_response")
+		return data, usage
+	}
+	if reason != "" && reason != "max_tokens" && reason != "end_turn" && reason != "stop_sequence" {
+		g.skip(diagnosticClaudeReason(reason))
 		return data, usage
 	}
 	g.estimateMissing(c, msg, usage, "")
+	g.report.FirstOutput = usage.CompletionTokens
 	out, _, matched := textrecovery.StopAt(text, g.stops, true)
 	g.markText(out)
 	raw := string(data)
@@ -187,6 +209,7 @@ func (g *claudeRecovery) adjustJSON(c *gin.Context, data []byte, msg *dto.Claude
 		return stoppedMessage(raw, out, matched), usage
 	}
 	if gjson.Get(raw, "stop_sequence").String() != "" {
+		g.skip("stop_sequence")
 		return data, usage
 	}
 	body, extra, total := g.readExtraMessage(c, text, reason, usage)
@@ -194,8 +217,8 @@ func (g *claudeRecovery) adjustJSON(c *gin.Context, data []byte, msg *dto.Claude
 		return data, usage
 	}
 	if extra != nil {
-		if extra.StopReason == "refusal" {
-			g.finish("refusal", "", false)
+		if isClaudeRejection(extra.StopReason) {
+			g.finish(extra.StopReason, "", false)
 			return []byte(patchCombinedUsage(string(body), total)), total
 		}
 		tail, plain := visibleMessage(extra)
